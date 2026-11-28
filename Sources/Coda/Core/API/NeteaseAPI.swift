@@ -92,6 +92,14 @@ enum NeteaseAPI {
 
     // MARK: - Playlists & Discovery
 
+    static func homeDiscovery(refresh: Bool = false) async throws -> [HomeDiscoverySlot: HomeDiscoveryContent] {
+        try await PlatformMusicAPI.shared.homeDiscovery(refresh: refresh)
+    }
+
+    static func homeTopSongs(areaID: Int = 0) async throws -> [Track] {
+        []
+    }
+
     static func personalizedPlaylists(limit: Int = 30) async throws -> [PlaylistSummary] {
         try await PlatformMusicAPI.shared.recommendedPlaylists(limit: limit)
     }
