@@ -26,7 +26,7 @@ struct KugouAccountTests {
         #expect(details.expiresAt != nil)
     }
 
-    @Test("Falls back to standard VIP when busi_vip has no active concept entry")
+    @Test("Falls back to Super VIP when busi_vip has no active concept entry")
     func fallsBackToMainVIP() {
         let payload: [String: Any] = [
             "status": 1,
@@ -44,7 +44,7 @@ struct KugouAccountTests {
             ],
         ]
         let details = MusicMembership.kugouDetails(payload)
-        #expect(details.membership == .kugouVIP)
+        #expect(details.membership == .kugouSuper)
         #expect(details.expiresAt != nil)
     }
 
