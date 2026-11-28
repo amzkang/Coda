@@ -119,6 +119,23 @@ struct KugouAccountTests {
         #expect(KugouMusicAuth.todayDateString(date: sample) == "2026-01-01")
     }
 
+    @Test("Renders lock-screen lyric artwork at 600x600 with and without base artwork")
+    func rendersLockScreenLyricArtwork() {
+        let renderedFallback = LockScreenLyricArtworkRenderer.render(
+            baseImage: nil,
+            primary: "故事的小黄花 从出生那年就飘着",
+            secondary: "童年的荡秋千 随记忆一直晃到现在"
+        )
+        #expect(renderedFallback.size == LockScreenLyricArtworkRenderer.canvasSize)
+
+        let renderedWithBase = LockScreenLyricArtworkRenderer.render(
+            baseImage: renderedFallback,
+            primary: "刮风这天我试过握着你手",
+            secondary: nil
+        )
+        #expect(renderedWithBase.size == LockScreenLyricArtworkRenderer.canvasSize)
+    }
+
     @Test("Parses semicolon-separated userid and token string")
     @MainActor
     func parsesCookieKeyValueString() throws {

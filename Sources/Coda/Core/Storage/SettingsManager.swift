@@ -99,6 +99,8 @@ final class SettingsManager: ObservableObject {
         static let legacyUnblock = ["settings.enableUnblock", "settings.enabledUnblockSources"]
         static let autoCheckUpdates = "settings.autoCheckUpdates"
         static let desktopLyrics = "settings.showDesktopLyrics"
+        static let lockScreenCoverLyrics = "settings.showLockScreenCoverLyrics"
+        static let lockScreenSubtitleLyrics = "settings.showLockScreenSubtitleLyrics"
         #if os(macOS)
         static let automix = "settings.automixEnabled"
         static let automixTransitions = "settings.automixTransitions"
@@ -193,6 +195,16 @@ final class SettingsManager: ObservableObject {
     /// Floating desktop lyrics window (LyricsX-style).
     @Published var showDesktopLyrics: Bool {
         didSet { UserDefaults.standard.set(showDesktopLyrics, forKey: Keys.desktopLyrics) }
+    }
+
+    /// Overlay the active lyric line onto the lock-screen album artwork.
+    @Published var showLockScreenCoverLyrics: Bool {
+        didSet { UserDefaults.standard.set(showLockScreenCoverLyrics, forKey: Keys.lockScreenCoverLyrics) }
+    }
+
+    /// Display the active lyric line in the lock-screen / Bluetooth artist subtitle slot.
+    @Published var showLockScreenSubtitleLyrics: Bool {
+        didSet { UserDefaults.standard.set(showLockScreenSubtitleLyrics, forKey: Keys.lockScreenSubtitleLyrics) }
     }
     #if os(macOS)
 
@@ -302,6 +314,8 @@ final class SettingsManager: ObservableObject {
         Keys.legacyUnblock.forEach(defaults.removeObject(forKey:))
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
+        showLockScreenCoverLyrics = defaults.object(forKey: Keys.lockScreenCoverLyrics) as? Bool ?? true
+        showLockScreenSubtitleLyrics = defaults.object(forKey: Keys.lockScreenSubtitleLyrics) as? Bool ?? true
         #if os(macOS)
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
         automixTransitionsEnabled =

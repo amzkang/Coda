@@ -31,6 +31,19 @@ struct SettingsView: View {
             Group {
                 MusicAccountsSection(presentation: accountsPresentation)
 
+                Section {
+                    Toggle(isOn: $settings.showLockScreenCoverLyrics) {
+                        Label("锁屏封面歌词", systemImage: "photo.on.rectangle.angled")
+                    }
+                    Toggle(isOn: $settings.showLockScreenSubtitleLyrics) {
+                        Label("锁屏标题栏 / 蓝牙歌词", systemImage: "text.bubble")
+                    }
+                } header: {
+                    Text("锁屏歌词")
+                } footer: {
+                    Text("播放时在锁屏专辑封面上叠加实时歌词，并同步显示到锁屏副标题、灵动岛与蓝牙车载屏幕。暂停或无歌词时自动恢复原封面与歌手名。")
+                }
+
                 #if DEBUG
                 TemporarySettingsSection(showOnboarding: { showsOnboardingPreview = true })
                 #endif
