@@ -360,13 +360,11 @@ struct LibraryView: View {
         guard !isClaimingVIP else { return }
         isClaimingVIP = true
         defer { isClaimingVIP = false }
-        let ok = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(force: true)
-        if ok {
+        let result = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(force: true)
+        if result.didClaimNow {
             await accountManager.refreshMemberships()
-            ToastCenter.shared.show("已领取今日概念版 VIP")
-        } else {
-            ToastCenter.shared.show("领取请求未完成，请稍后重试")
         }
+        ToastCenter.shared.show(result.message)
     }
 
     private var profileSubtitle: String {

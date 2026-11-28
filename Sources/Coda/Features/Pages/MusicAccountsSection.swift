@@ -89,13 +89,11 @@ struct MusicAccountsSection: View {
         guard !isClaimingVIP else { return }
         isClaimingVIP = true
         defer { isClaimingVIP = false }
-        let claimed = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(force: true)
-        if claimed {
+        let result = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(force: true)
+        if result.didClaimNow {
             await manager.refreshMemberships()
-            ToastCenter.shared.show("已触发概念版每日听歌领 VIP")
-        } else {
-            ToastCenter.shared.show("领取请求未完成，请稍后重试")
         }
+        ToastCenter.shared.show(result.message)
     }
 
     private func accountCard(_ item: MusicAccount) -> some View {

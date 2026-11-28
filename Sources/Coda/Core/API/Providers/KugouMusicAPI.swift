@@ -203,7 +203,7 @@ final class KugouMusicAPI {
     }
 
     /// Reports a listen-song task and claims the daily 1-day Kugou Concept Edition VIP.
-    func claimDailyConceptVIPIfNeeded(mixSongID: String?, force: Bool = false) async -> DailyConceptVIPResult {
+    func claimDailyConceptVIPIfNeeded(mixSongID: String? = nil, force: Bool = false) async -> DailyConceptVIPResult {
         let auth = KugouMusicAuth.shared
         guard auth.isLoggedIn else {
             return .init(didClaimNow: false, message: "请先登录酷狗概念版账号")
