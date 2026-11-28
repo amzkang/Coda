@@ -1,15 +1,7 @@
-#if os(iOS)
 import SwiftUI
 import UIKit
 
-/// iOS in-app updater, Dopamine-style. Detects a newer GitHub release,
-/// downloads the IPA with a circular progress ring, then hands it to
-/// TrollStore for installation via `apple-magnifier://install?url=`.
-///
-/// Auto-install requires **TrollStore** (which registers the
-/// `apple-magnifier` scheme and installs unsigned IPAs system-wide). On a
-/// plain AltStore/SideStore sideload there is no such install primitive, so
-/// the updater falls back to opening the release page for a manual reinstall.
+/// iOS in-app updater tailored for SideStore source updates and IPA sideloading.
 @MainActor
 final class IOSUpdater: NSObject, ObservableObject {
     static let shared = IOSUpdater()
@@ -20,8 +12,8 @@ final class IOSUpdater: NSObject, ObservableObject {
         case upToDate
         case available(ReleaseChecker.Release)
         case downloading(Double)        // 0…1
-        case readyToInstall(URL)        // local .ipa (non-TrollStore)
-        case handedOff                  // passed to TrollStore
+        case readyToInstall(URL)        // local .ipa ready to share to SideStore
+        case handedOff                  // opened SideStore source URL
         case failed(String)
     }
 
@@ -30,13 +22,9 @@ final class IOSUpdater: NSObject, ObservableObject {
 
     private var downloadTask: URLSessionDownloadTask?
     private var progressContinuation: CheckedContinuation<URL, Error>?
-    /// Destination filename for the current download. Set on the main actor in
-    /// `download(_:)` before the task starts, then read once from the download
-    /// delegate queue — the download is single-flight, so this hand-off is safe.
-    nonisolated(unsafe) private var pendingDownloadFilename = "Coda.ipa"
+    nonisolated(unsafe) private var pendingDownloadFilename = "MusicGo.ipa"
 
     func check(interactive: Bool) {
-        // Keep a network update sheet from stealing input during transition UI tests.
         if !interactive && ProcessInfo.processInfo.environment["CODA_PLAYER_TRANSITION_DIAGNOSTICS"] == "1" { return }
         phase = .checking
         if interactive { showSheet = true }
@@ -56,47 +44,44 @@ final class IOSUpdater: NSObject, ObservableObject {
         }
     }
 
-    /// TrollStore path (Dopamine-style): hand the remote IPA URL straight to
-    /// TrollStore via its `apple-magnifier://install` scheme. We do **not**
-    /// detect TrollStore first — detection via `canOpenURL` /
-    /// `LSApplicationProxy` is unreliable and produced false negatives (present
-    /// but reported "not detected"). `UIApplication.open` does not require the
-    /// scheme to be whitelisted, so we always fire it: if TrollStore is
-    /// installed it fetches and installs the IPA with its own privileges and
-    /// relaunches; if it is not, `open` fails and we point the user at the
-    /// manual download.
-    func installViaTrollStore(_ release: ReleaseChecker.Release) {
-        guard let ipaURL = release.ipaURL else {
-            openReleasePage(release)
-            return
-        }
-        // Percent-encode the whole URL as the `url` query value so TrollStore's
-        // parser reconstructs it exactly (GitHub asset URLs are otherwise safe,
-        // but this is robust against any reserved characters).
-        let encoded = ipaURL.absoluteString
-            .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ipaURL.absoluteString
-        guard let url = URL(string: "apple-magnifier://install?url=\(encoded)") else {
-            phase = .failed(String(localized: "无法构造安装链接"))
+    /// Opens SideStore directly to add/refresh the repository's `altstore.json` source.
+    /// Falls back to copying the source URL to the pasteboard if SideStore is unavailable.
+    func openSideStoreSource(inSheet: Bool = true) {
+        let sourceURLString = ReleaseChecker.altStoreSourceURL.absoluteString
+        guard let url = ReleaseChecker.sideStoreAddSourceURL else {
+            copySideStoreSourceURL()
             return
         }
         UIApplication.shared.open(url) { [weak self] success in
             Task { @MainActor in
-                self?.phase = success
-                    ? .handedOff
-                    : .failed(String(localized: "无法唤起 TrollStore，请改用「下载 IPA」手动侧载"))
+                if success {
+                    if inSheet { self?.phase = .handedOff }
+                } else {
+                    UIPasteboard.general.string = sourceURLString
+                    let msg = String(localized: "未检测到 SideStore，已复制源地址到剪贴板，可手动粘贴添加")
+                    if inSheet {
+                        self?.phase = .failed(msg)
+                    } else {
+                        ToastCenter.shared.show(msg)
+                    }
+                }
             }
         }
     }
 
-    /// Non-TrollStore path: download the IPA into Documents (findable in the
-    /// Files app under On My iPhone ▸ Coda), then open the share sheet so the
-    /// user can Save to Files or hand it straight to a signing app.
+    func copySideStoreSourceURL() {
+        UIPasteboard.general.string = ReleaseChecker.altStoreSourceURL.absoluteString
+        ToastCenter.shared.show(String(localized: "SideStore 源地址已复制到剪贴板"))
+    }
+
+    /// Downloads the release IPA into Documents and opens the Share Sheet so the user
+    /// can hand it straight to SideStore / AltStore / ESign.
     func download(_ release: ReleaseChecker.Release) {
         guard let ipaURL = release.ipaURL else {
             openReleasePage(release)
             return
         }
-        pendingDownloadFilename = "Coda-\(release.version).ipa"
+        pendingDownloadFilename = "MusicGo-\(release.version).ipa"
         phase = .downloading(0)
         Task {
             do {
@@ -113,7 +98,7 @@ final class IOSUpdater: NSObject, ObservableObject {
         UIApplication.shared.open(release.url)
     }
 
-    // MARK: - Download (non-TrollStore fallback)
+    // MARK: - Download
 
     private func downloadIPA(from url: URL) async throws -> URL {
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
@@ -125,21 +110,13 @@ final class IOSUpdater: NSObject, ObservableObject {
         }
     }
 
-    /// Present the system share sheet for the downloaded IPA. This offers both
-    /// "Save to Files" and "Copy to <app>" for any installed signing tool
-    /// (全能签 / ESign / AltStore / Sideloadly …) that registers as an `.ipa`
-    /// document handler — the direct import path requested in #50. Re-invokable
-    /// from the "导入到签名工具" button in the sheet.
     func share(_ url: URL) {
         guard let scene = UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
               let root = scene.keyWindow?.rootViewController else { return }
-        // Present on top of whatever is frontmost (the update sheet is itself a
-        // presented controller).
         var presenter = root
         while let next = presenter.presentedViewController { presenter = next }
         let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        // iPad requires a popover anchor.
         if let pop = activity.popoverPresentationController {
             pop.sourceView = presenter.view
             pop.sourceRect = CGRect(x: presenter.view.bounds.midX,
@@ -163,8 +140,6 @@ extension IOSUpdater: URLSessionDownloadDelegate {
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
-        // Move into Documents (findable in Files under On My iPhone ▸ Coda via
-        // UIFileSharingEnabled) before the temp download is reaped.
         let dir = (try? FileManager.default.url(for: .documentDirectory,
                                                 in: .userDomainMask,
                                                 appropriateFor: nil,
@@ -197,7 +172,7 @@ struct IOSUpdaterSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 20) {
             switch updater.phase {
             case .checking:
                 ProgressView()
@@ -207,6 +182,8 @@ struct IOSUpdaterSheet: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 44)).foregroundStyle(.green)
                 Text("已是最新版本").font(Theme.Typography.cardTitle)
+                Text("当前版本 \(ReleaseChecker.currentVersion)")
+                    .font(Theme.Typography.caption).foregroundStyle(.secondary)
                 doneButton
 
             case .available(let release):
@@ -217,10 +194,10 @@ struct IOSUpdaterSheet: View {
                     Text("当前版本 \(ReleaseChecker.currentVersion)")
                         .font(Theme.Typography.caption).foregroundStyle(.secondary)
                 }
-                Text("已装 TrollStore（巨魔）将自动安装；否则用「下载 IPA」手动侧载")
+                Text("推荐通过 SideStore 更新源一键更新，或直接下载 IPA 导入签名工具。")
                     .font(Theme.Typography.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                primaryButton("自动安装（TrollStore）") { updater.installViaTrollStore(release) }
+                primaryButton("在 SideStore 中更新") { updater.openSideStoreSource(inSheet: true) }
                 Button("下载 IPA 手动侧载") { updater.download(release) }
                     .buttonStyle(.plain)
                     .font(Theme.Typography.body.weight(.medium))
@@ -236,17 +213,19 @@ struct IOSUpdaterSheet: View {
                 Image(systemName: "square.and.arrow.down.fill")
                     .font(.system(size: 40)).foregroundStyle(Theme.accent)
                 Text("下载完成").font(Theme.Typography.cardTitle)
-                Text("已保存到「文件」App ▸ 我的 iPhone ▸ Coda。用下方按钮直接导入签名工具（全能签 / ESign 等），或在「文件」里手动打开。")
+                Text("已保存到「文件」App ▸ 我的 iPhone ▸ MusicGo。点下方按钮直接分享给 SideStore 或其他签名工具覆盖安装。")
                     .font(Theme.Typography.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                primaryButton("导入到签名工具") { updater.share(url) }
+                primaryButton("分享到 SideStore / 签名工具") { updater.share(url) }
                 doneButton
 
             case .handedOff:
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 44)).foregroundStyle(.green)
-                Text("已移交 TrollStore 安装").font(Theme.Typography.cardTitle)
-                Text("请在 TrollStore 中完成安装").font(Theme.Typography.caption).foregroundStyle(.secondary)
+                Text("已跳转至 SideStore").font(Theme.Typography.cardTitle)
+                Text("在 SideStore 中确认添加更新源并刷新即可一键更新 MusicGo。")
+                    .font(Theme.Typography.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 doneButton
 
             case .failed(let message):
@@ -309,4 +288,3 @@ struct ProgressRing: View {
         .frame(width: 96, height: 96)
     }
 }
-#endif

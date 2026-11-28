@@ -77,6 +77,22 @@ private struct AboutUpdateRows: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        Button {
+            IOSUpdater.shared.openSideStoreSource(inSheet: false)
+        } label: {
+            Label("添加到 SideStore 更新源", systemImage: "plus.app")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        Button {
+            IOSUpdater.shared.copySideStoreSourceURL()
+        } label: {
+            Label("复制 SideStore 源地址", systemImage: "doc.on.doc")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

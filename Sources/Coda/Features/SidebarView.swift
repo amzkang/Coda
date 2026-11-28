@@ -684,10 +684,6 @@ struct AccountDetailsView: View {
             }
             .font(Theme.Typography.caption)
             .foregroundStyle(.secondary)
-            Text("用户 ID \(account.displayUserID)")
-                .font(Theme.Typography.caption)
-                .foregroundStyle(.tertiary)
-                .textSelection(.enabled)
             if let stats = detail?.profile {
                 Text("\(stats.follows?.formatted() ?? "—") 关注 · \(stats.followeds?.formatted() ?? "—") 粉丝 · \(stats.playlistCount?.formatted() ?? "—") 歌单")
                     .font(Theme.Typography.caption)

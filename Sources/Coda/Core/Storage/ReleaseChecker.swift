@@ -1,11 +1,10 @@
 import Foundation
 
-/// Looks up the latest GitHub release. iOS has no Sparkle, so Settings
-/// offers a manual check that links to the release page for re-sideloading.
+/// Looks up the latest GitHub release and constructs SideStore/AltStore source URLs.
 enum ReleaseChecker {
     enum UpdateError: LocalizedError {
         case noRelease
-        var errorDescription: String? { "Coda 暂无已发布版本，请稍后再检查更新。" }
+        var errorDescription: String? { "MusicGo 暂无已发布版本，请稍后再检查更新。" }
     }
 
     struct Release {
@@ -18,6 +17,20 @@ enum ReleaseChecker {
 
     static var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    }
+
+    /// Permalink to the latest AltStore / SideStore source JSON published on GitHub Releases.
+    static var altStoreSourceURL: URL {
+        URL(string: "https://github.com/\(CodaIdentity.releaseRepository)/releases/latest/download/altstore.json")!
+    }
+
+    /// Deep link that opens SideStore directly to add or refresh the MusicGo source.
+    static var sideStoreAddSourceURL: URL? {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?")
+        let encoded = altStoreSourceURL.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed)
+            ?? altStoreSourceURL.absoluteString
+        return URL(string: "sidestore://source?url=\(encoded)")
     }
 
     static func latest() async throws -> Release {

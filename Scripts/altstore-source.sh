@@ -61,6 +61,7 @@ cat <<JSON
   "description": "$APP_NAME 是基于开源项目 Coda 二次开发的原生 iOS 26 液态玻璃酷狗概念版音乐客户端，支持扫码登录、凭证导入、云盘、歌词与每日概念版 VIP 自动领取。iOS IPA 未签名，需通过适用的侧载签名工具安装。",
   "iconURL": "$ICON_URL",
   "website": "https://github.com/$REPO",
+  "sourceURL": "https://github.com/$REPO/releases/latest/download/altstore.json",
   "tintColor": "$TINT",
   "featuredApps": ["$BUNDLE_ID"],
   "apps": [

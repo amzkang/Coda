@@ -213,7 +213,7 @@ struct LibraryView: View {
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(isMemberActive ? Theme.accent : .secondary)
-                    Text("\(account.userPlaylists.count) 个歌单 · UID \(account.displayUserID)")
+                    Text("\(account.userPlaylists.count) 个歌单")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -601,9 +601,6 @@ struct LibraryView: View {
                     HStack(spacing: 8) { listeningStatistics }
                     VStack(alignment: .leading, spacing: 4) { listeningStatistics }
                 }
-                Text("用户 ID \(account.displayUserID)")
-                    .foregroundStyle(.tertiary)
-                    .textSelection(.enabled)
                 Text(profileMetadata)
                     .fixedSize(horizontal: false, vertical: true)
                 if profileDetail.error != nil {

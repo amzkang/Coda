@@ -119,7 +119,7 @@ struct MusicAccountsSection: View {
             }
             .padding(.top, 4)
             Text(item.nickname).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text("UID \(item.userID)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Text(item.provider.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             Text(membershipTitle(item))
                 .font(.caption)
                 .foregroundStyle(item.membership?.membership.isMember == true ? Theme.accent : .secondary)
