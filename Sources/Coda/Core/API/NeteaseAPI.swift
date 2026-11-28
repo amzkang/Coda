@@ -125,6 +125,10 @@ enum NeteaseAPI {
         try await PlatformMusicAPI.shared.playlistDetail(id: id)
     }
 
+    static func playlistCover(id: Int) async throws -> String? {
+        try await PlatformMusicAPI.shared.playlistDetail(id: id).playlist.coverURL
+    }
+
     static func toplistPreviewTracks(id: Int) async throws -> (tracks: [Track], previousRanks: [Int: Int], growthRatios: [Int: Double]) {
         try await PlatformMusicAPI.shared.toplistPreviewTracks(id: id)
     }

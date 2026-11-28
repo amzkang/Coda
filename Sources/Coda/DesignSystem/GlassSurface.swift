@@ -1,5 +1,20 @@
 import SwiftUI
 
+enum GlassSurfaceStyle {
+    static let lightFaceOpacity = 0.10
+    static let darkFaceOpacity = 0.14
+    static let lightHighlightOpacity = 0.58
+    static let darkHighlightOpacity = 0.28
+
+    static func faceOpacity(dark: Bool) -> Double {
+        dark ? darkFaceOpacity : lightFaceOpacity
+    }
+
+    static func highlightOpacity(dark: Bool) -> Double {
+        dark ? darkHighlightOpacity : lightHighlightOpacity
+    }
+}
+
 /// Native iOS 26 Liquid Glass surfaces and convenience modifiers.
 struct FloatingGlassSurface<S: Shape>: ViewModifier {
     let shape: S
