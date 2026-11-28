@@ -148,6 +148,19 @@ jobs:
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
           git push --force origin gh-pages
 
+      - name: Deploy directly to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN not set; skipping direct Cloudflare Pages deploy."
+            exit 0
+          fi
+          npx --yes wrangler@latest pages deploy "$RUNNER_TEMP/gh-pages-site" \
+            --project-name=musicgo \
+            --branch=gh-pages
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
