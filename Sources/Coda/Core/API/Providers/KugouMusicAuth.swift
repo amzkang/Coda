@@ -94,12 +94,13 @@ final class KugouMusicAuth: ObservableObject {
         auth["vip_claim_date"] == Self.todayDateString()
     }
 
-    static func todayDateString() -> String {
+    static func todayDateString(date: Date = Date()) -> String {
         let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        return formatter.string(from: date)
     }
 
     func logout() {

@@ -113,6 +113,12 @@ struct KugouAccountTests {
         #expect(accounts[0].credentials["dfid"] == "dfid_value_456")
     }
 
+    @Test("Formats todayDateString as Gregorian yyyy-MM-dd in Asia/Shanghai")
+    func formatsReceiveDayString() {
+        let sample = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 08:00:00 +0800
+        #expect(KugouMusicAuth.todayDateString(date: sample) == "2026-01-01")
+    }
+
     @Test("Parses semicolon-separated userid and token string")
     @MainActor
     func parsesCookieKeyValueString() throws {

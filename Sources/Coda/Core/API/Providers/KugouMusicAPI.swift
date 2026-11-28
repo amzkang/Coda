@@ -229,7 +229,7 @@ final class KugouMusicAPI {
                 method: "POST",
                 params: [
                     "source_id": "90139",
-                    "receive_day": "1",
+                    "receive_day": today,
                     "userid": auth.userId,
                     "token": auth.token,
                 ],
@@ -238,12 +238,16 @@ final class KugouMusicAPI {
             )
             let status = Self.int(res.json["status"])
             let errorCode = Self.int(res.json["error_code"] ?? res.json["errcode"])
-            auth.markDailyVIPClaimed(dateString: today)
+            let serverMsg = Self.string(res.json["error_msg"] ?? res.json["message"])
             if status == 1 && errorCode == 0 {
+                auth.markDailyVIPClaimed(dateString: today)
                 return .init(didClaimNow: true, message: "已成功领取今日 1 天概念版 VIP")
             }
-            let serverMsg = Self.string(res.json["error_msg"] ?? res.json["message"])
-            return .init(didClaimNow: false, message: serverMsg.isEmpty ? "今日概念版 VIP 权益已更新" : serverMsg)
+            if errorCode == 131_001 || serverMsg.contains("已领") {
+                auth.markDailyVIPClaimed(dateString: today)
+                return .init(didClaimNow: false, message: serverMsg.isEmpty ? "今日已领取概念版 VIP" : serverMsg)
+            }
+            return .init(didClaimNow: false, message: serverMsg.isEmpty ? "领取未成功（错误码 \(errorCode)）" : serverMsg)
         } catch {
             return .init(didClaimNow: false, message: "领取失败：\(error.localizedDescription)")
         }
