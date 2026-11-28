@@ -453,8 +453,6 @@ final class FluidBackgroundNativeView: PlatformView {
             name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeRendering),
             name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(rotationDidEnd),
-            name: CoverRotation.didEnd, object: nil)
         #endif
         target.view = self
         initialization = Task { [weak self] in
@@ -574,12 +572,6 @@ final class FluidBackgroundNativeView: PlatformView {
         // Reassigning drawableSize on every SwiftUI layout invalidates drawable
         // storage even when a slide changes only the position of the player.
         guard surface.drawableSize != size else { return }
-        #if os(iOS)
-        // A new drawable stays black until its frame is presented. While the
-        // window turns, keep the current frame stretched to the new bounds and
-        // resize once the rotation ends.
-        if CoverRotation.isActive, current != nil, !surface.isHidden { return }
-        #endif
         surface.drawableSize = size
         drawFrame()
     }

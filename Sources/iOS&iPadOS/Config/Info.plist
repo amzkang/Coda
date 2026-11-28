@@ -30,6 +30,8 @@
         <key>NSAllowsArbitraryLoads</key>
         <true/>
     </dict>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>用于将酷狗概念版登录二维码保存到相册，便于单台设备在酷狗概念版中从相册识别登录。</string>
     <!-- Custom keys cannot come from INFOPLIST_KEY_ build settings (Xcode only
          maps keys it knows), so they are declared here and expanded from
          Config/AppIdentity.xcconfig at build time. -->

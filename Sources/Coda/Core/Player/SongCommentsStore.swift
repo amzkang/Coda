@@ -116,18 +116,18 @@ final class SongCommentsStore: ObservableObject {
 
     func toggleLike(_ comment: SongComment) async {
         guard !busyCommentIDs.contains(comment.id) else { return }
-        let authentication = NeteaseClient.shared.authenticationFingerprint
+        let authentication = MusicProviderContext.shared.authenticationKey
         busyCommentIDs.insert(comment.id)
         defer { busyCommentIDs.remove(comment.id) }
         do {
             try await NeteaseAPI.likeSongComment(trackID: trackID, commentID: comment.id, like: !comment.liked)
-            guard authentication == NeteaseClient.shared.authenticationFingerprint else { return }
+            guard authentication == MusicProviderContext.shared.authenticationKey else { return }
             if let index = comments.firstIndex(where: { $0.id == comment.id }) {
                 comments[index].liked = !comment.liked
                 comments[index].likedCount = max(0, comment.likedCount + (comment.liked ? -1 : 1))
             }
         } catch {
-            if authentication == NeteaseClient.shared.authenticationFingerprint {
+            if authentication == MusicProviderContext.shared.authenticationKey {
                 actionError = error.localizedDescription
             }
         }
@@ -137,13 +137,13 @@ final class SongCommentsStore: ObservableObject {
     func send() async -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isSubmitting else { return false }
-        let authentication = NeteaseClient.shared.authenticationFingerprint
+        let authentication = MusicProviderContext.shared.authenticationKey
         let replyID = replyingTo?.id
         isSubmitting = true
         defer { isSubmitting = false }
         do {
             try await NeteaseAPI.sendSongComment(trackID: trackID, content: text, replyingTo: replyID)
-            guard authentication == NeteaseClient.shared.authenticationFingerprint else { return false }
+            guard authentication == MusicProviderContext.shared.authenticationKey else { return false }
             draft = ""
             replyingTo = nil
             if sort != .latest {
@@ -153,7 +153,7 @@ final class SongCommentsStore: ObservableObject {
             await reload()
             return true
         } catch {
-            if authentication == NeteaseClient.shared.authenticationFingerprint {
+            if authentication == MusicProviderContext.shared.authenticationKey {
                 actionError = error.localizedDescription
             }
             return false
@@ -162,18 +162,18 @@ final class SongCommentsStore: ObservableObject {
 
     func delete(_ comment: SongComment) async {
         guard !busyCommentIDs.contains(comment.id) else { return }
-        let authentication = NeteaseClient.shared.authenticationFingerprint
+        let authentication = MusicProviderContext.shared.authenticationKey
         busyCommentIDs.insert(comment.id)
         defer { busyCommentIDs.remove(comment.id) }
         do {
             try await NeteaseAPI.deleteSongComment(trackID: trackID, commentID: comment.id)
-            guard authentication == NeteaseClient.shared.authenticationFingerprint else { return }
+            guard authentication == MusicProviderContext.shared.authenticationKey else { return }
             comments.removeAll { $0.id == comment.id }
             offset = max(0, offset - 1)
             // Removing a visible row changes the next server offset.
             await reload()
         } catch {
-            if authentication == NeteaseClient.shared.authenticationFingerprint {
+            if authentication == MusicProviderContext.shared.authenticationKey {
                 actionError = error.localizedDescription
             }
         }

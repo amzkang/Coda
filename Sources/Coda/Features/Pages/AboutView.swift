@@ -55,8 +55,8 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             Text("关于")
         } footer: {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                Text("Coda 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
-                Text("Coda 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
+                Text("MusicGo 基于开源项目 Coda 二次开发，以 GNU AGPL v3.0 开源。")
+                Text("MusicGo 是非官方的第三方酷狗概念版客户端，与酷狗音乐无关。音乐内容与数据均来自酷狗概念版，版权归原权利人所有。")
             }
         }
     }
@@ -64,29 +64,19 @@ struct AboutSections<LicensesRoute: Hashable>: View {
 
 private struct AboutUpdateRows: View {
     @EnvironmentObject private var settings: SettingsManager
-    #if os(macOS)
-    @ObservedObject private var updater = UpdaterManager.shared
-    #endif
 
     var body: some View {
         Toggle(isOn: $settings.autoCheckUpdates) {
             Label("启动时自动检查更新", systemImage: "clock.arrow.circlepath")
         }
         Button {
-            #if os(iOS)
             IOSUpdater.shared.check(interactive: true)
-            #else
-            updater.checkForUpdates()
-            #endif
         } label: {
             Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        #if os(macOS)
-        .disabled(!updater.canCheckForUpdates)
-        #endif
     }
 }
 
@@ -100,7 +90,7 @@ private struct AboutHeader: View {
                 .accessibilityHidden(true)
             Text(info.name)
                 .font(.title2.bold())
-            Text("多平台音乐客户端")
+            Text("酷狗概念版 iOS 26 液态玻璃客户端")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }

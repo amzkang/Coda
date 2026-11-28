@@ -1,0 +1,126 @@
+import Foundation
+import Testing
+@testable import CodaCore
+
+@Suite("Kugou Concept VIP & Credential Import")
+struct KugouAccountTests {
+    @Test("Detects active Concept VIP from busi_vip with expiry date")
+    func detectsConceptVIP() {
+        let payload: [String: Any] = [
+            "status": 1,
+            "data": [
+                "is_vip": 0,
+                "vip_type": 0,
+                "busi_vip": [
+                    [
+                        "busi_type": "concept",
+                        "is_vip": 1,
+                        "vip_end_time": "2099-12-31 23:59:59",
+                    ]
+                ],
+            ],
+        ]
+        let details = MusicMembership.kugouDetails(payload)
+        #expect(details.membership == .kugouConceptVIP)
+        #expect(details.membership.isMember == true)
+        #expect(details.expiresAt != nil)
+    }
+
+    @Test("Falls back to standard VIP when busi_vip has no active concept entry")
+    func fallsBackToMainVIP() {
+        let payload: [String: Any] = [
+            "status": 1,
+            "data": [
+                "is_vip": 1,
+                "vip_type": 6,
+                "vip_end_time": "2099-06-01 00:00:00",
+                "busi_vip": [
+                    [
+                        "busi_type": "concept",
+                        "is_vip": 0,
+                        "vip_end_time": "2020-01-01 00:00:00",
+                    ]
+                ],
+            ],
+        ]
+        let details = MusicMembership.kugouDetails(payload)
+        #expect(details.membership == .kugouVIP)
+        #expect(details.expiresAt != nil)
+    }
+
+    @Test("Reports non-member when both concept and standard VIP are inactive")
+    func reportsNonMember() {
+        let payload: [String: Any] = [
+            "status": 1,
+            "data": [
+                "is_vip": 0,
+                "vip_type": 0,
+                "busi_vip": [],
+            ],
+        ]
+        let details = MusicMembership.kugouDetails(payload)
+        #expect(details.membership == .none)
+        #expect(details.membership.isMember == false)
+    }
+
+    @Test("Parses Coda login transfer JSON")
+    @MainActor
+    func parsesCodaTransferJSON() throws {
+        let raw = """
+        {
+          "format": "coda-login",
+          "version": 1,
+          "accounts": [
+            {
+              "id": "kugou:12345678",
+              "provider": "kugou",
+              "userID": "12345678",
+              "nickname": "TestUser",
+              "credentials": {
+                "userid": "12345678",
+                "token": "abcdef1234567890"
+              }
+            }
+          ]
+        }
+        """
+        let accounts = try MusicAccountManager.parseImportedCredentials(raw)
+        #expect(accounts.count == 1)
+        #expect(accounts[0].userID == "12345678")
+        #expect(accounts[0].credentials["token"] == "abcdef1234567890")
+    }
+
+    @Test("Parses PC MusicGo config.json pluginVars format")
+    @MainActor
+    func parsesPCMusicGoConfig() throws {
+        let raw = """
+        {
+          "pluginVars": {
+            "酷狗概念版": {
+              "userid": "87654321",
+              "token": "pc_token_xyz",
+              "KUGOU_API_MID": "mid_value_123",
+              "dfid": "dfid_value_456"
+            }
+          }
+        }
+        """
+        let accounts = try MusicAccountManager.parseImportedCredentials(raw)
+        #expect(accounts.count == 1)
+        #expect(accounts[0].userID == "87654321")
+        #expect(accounts[0].credentials["token"] == "pc_token_xyz")
+        #expect(accounts[0].credentials["KUGOU_API_MID"] == "mid_value_123")
+        #expect(accounts[0].credentials["dfid"] == "dfid_value_456")
+    }
+
+    @Test("Parses semicolon-separated userid and token string")
+    @MainActor
+    func parsesCookieKeyValueString() throws {
+        let raw = "userid=99887766; token=tok_9988; dfid=mydfid"
+        let accounts = try MusicAccountManager.parseImportedCredentials(raw)
+        #expect(accounts.count == 1)
+        #expect(accounts[0].userID == "99887766")
+        #expect(accounts[0].credentials["token"] == "tok_9988")
+        #expect(accounts[0].credentials["dfid"] == "mydfid")
+    }
+}

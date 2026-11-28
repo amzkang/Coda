@@ -263,9 +263,6 @@ struct SearchView: View {
     @State private var searchKeywords: [String] = []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
-    #if os(iOS)
-    @Environment(\.iPadChrome) private var iPadChrome
-    #endif
 
     init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
         _focusRequested = focusRequested
@@ -277,13 +274,9 @@ struct SearchView: View {
         searchPage
         .onSubmit(of: .search) {
             model.setQuery(searchText)
-            #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .pad, iPadChrome == .legacy {
-                searchFocused = false
-            }
-            #endif
+            searchFocused = false
         }
-        .onChange(of: searchText) { newValue in
+        .onChange(of: searchText) { _, newValue in
             model.setQuery(newValue)
         }
         .appRootNavigationTitle(searchText.isEmpty
@@ -315,20 +308,10 @@ struct SearchView: View {
     @ViewBuilder
     private var searchPage: some View {
         if phoneLayout.isEnabled {
-            // The field scrolls with the page instead of living in the tab bar.
             searchContent
+                .searchable(text: $searchText, prompt: "搜索歌曲、歌手、专辑、歌单")
         } else {
-            #if os(iOS)
             searchContent
-            #else
-            VStack(spacing: 0) {
-                inlineSearchField
-                    .padding(.horizontal, Theme.Layout.contentInset)
-                    .pageHeaderTopPadding(8)
-                    .padding(.bottom, Theme.Spacing.component)
-                searchContent
-            }
-            #endif
         }
     }
 
@@ -388,19 +371,11 @@ struct SearchView: View {
     private var mixedResults: some View {
         ScenePreservingScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-                #if os(iOS)
-                if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
+                if !phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
                         .pageHeaderTopPadding(8)
                 }
-                #else
-                if phoneLayout.isEnabled {
-                    inlineSearchField
-                        .padding(.horizontal, phoneLayout.contentInset)
-                        .pageHeaderTopPadding(8)
-                }
-                #endif
                 if !searchKeywords.isEmpty {
                     keywordChips
                         .accessibilityElement(children: .contain)
@@ -434,20 +409,25 @@ struct SearchView: View {
         }
     }
 
-    /// Shared scrolling gives the row room for a finger's contact radius on
-    /// iPadOS 16; the minimum width and spacing keep one finger contact from
-    /// also covering the neighbouring chip, which iOS 16 resolves as no tap.
     private var keywordChips: some View {
         ScenePreservingScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(searchKeywords, id: \.self) { keyword in
-                    Button { applyKeyword(keyword) } label: {
-                        Text(keyword).frame(minWidth: 52)
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    ForEach(searchKeywords, id: \.self) { keyword in
+                        Button { applyKeyword(keyword) } label: {
+                            Text(keyword)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 14)
+                                .frame(minWidth: 52, minHeight: 34)
+                        }
+                        .buttonStyle(.plain)
+                        .liquidGlassCapsule(interactive: true)
                     }
-                    .buttonStyle(.bordered)
                 }
             }
             .padding(.horizontal, Theme.Layout.contentInset)
+            .padding(.vertical, 2)
         }
     }
 

@@ -39,12 +39,7 @@ final class HomeSongSuggestionsModel: ObservableObject {
 
         @MainActor
         static func current(_ account: AccountStore) -> Context {
-            let key: String?
-            if account.provider == .netease {
-                key = account.authenticatedAccountID.map { "netease:\($0)" }
-            } else {
-                key = account.isLoggedIn ? "\(account.provider.rawValue):\(account.displayUserID)" : nil
-            }
+            let key = account.isLoggedIn ? "kugou:\(account.displayUserID)" : nil
             return .init(accountKey: key, uid: account.authenticatedAccountID,
                          likedIDs: key == nil ? [] : account.likedTrackIDs.sorted())
         }

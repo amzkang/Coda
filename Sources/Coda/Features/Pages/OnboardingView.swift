@@ -1,20 +1,17 @@
 import SwiftUI
 
-/// First-launch guide in one sheet: the disclaimer, then platform sign-in.
-/// `steps` holds only what this user still needs (see `FirstLaunchOnboarding`).
+/// First-launch guide in one sheet: disclaimer, then Kugou Concept Edition sign-in.
 struct OnboardingView: View {
     enum Step: Hashable { case disclaimer, signIn }
 
     var steps: [Step] = [.disclaimer, .signIn]
-    /// Called when the disclaimer is accepted, before moving on.
     var onAcceptDisclaimer: () -> Void = {}
-    /// Quits the app on first launch; the preview only closes.
     var onDeclineDisclaimer: (() -> Void)? = nil
     var onFinish: () -> Void
 
     @ObservedObject private var account = AccountStore.shared
     @ObservedObject private var manager = MusicAccountManager.shared
-    @State private var loginProvider: MusicProvider?
+    @State private var showKugouLogin = false
     @State private var index = 0
 
     private var current: Step { steps.indices.contains(index) ? steps[index] : .signIn }
@@ -50,18 +47,14 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
-        #if os(macOS)
-        .frame(width: 480, height: 640)
-        #endif
         .interactiveDismissDisabled()
-        .sheet(item: $loginProvider) { provider in
-            LoginSheet(addingProvider: provider)
+        .sheet(isPresented: $showKugouLogin) {
+            KugouLoginView()
                 .environmentObject(account)
         }
-        // Signing in activates the new account; the guide is done.
-        .onChange(of: account.isLoggedIn) { loggedIn in
+        .onChange(of: account.isLoggedIn) { _, loggedIn in
             guard loggedIn, current == .signIn else { return }
-            loginProvider = nil
+            showKugouLogin = false
             onFinish()
         }
     }
@@ -76,76 +69,64 @@ struct OnboardingView: View {
 
     private var signInPage: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            appIcon
+            Spacer(minLength: 28)
+            Image("CodaLogo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 84, height: 84)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+                .frame(width: 88, height: 88)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: Theme.accent.opacity(0.25), radius: 14, y: 6)
                 .accessibilityHidden(true)
-            Text("欢迎使用 Coda")
-                .font(.system(size: 28, weight: .bold))
-                .padding(.top, 20)
-            Text("登录音乐平台账号，同步歌单、每日推荐和会员音质。之后可在设置中添加更多账号并随时切换。")
+
+            Text("欢迎使用 MusicGo")
+                .font(.system(size: 30, weight: .bold))
+                .padding(.top, 22)
+
+            Text("专为 iOS 26 液态玻璃设计的酷狗概念版音乐客户端。\n登录后可同步歌单、每日推荐、云盘、无损音质并自动领取概念版每日 VIP。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
+                .padding(.top, 10)
                 .padding(.horizontal, 8)
 
-            VStack(spacing: 10) {
-                ForEach(MusicProvider.allCases) { provider in
-                    Button { loginProvider = provider } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "person.crop.circle.badge.plus")
-                                .font(.system(size: 20))
-                                .foregroundStyle(Theme.accent)
-                            Text("登录\(provider.name)")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(height: 52)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quaternary.opacity(0.6)))
-                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            VStack(spacing: 12) {
+                Button { showKugouLogin = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 20, weight: .semibold))
+                        Text("登录酷狗概念版")
+                            .font(.body.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .opacity(0.8)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(manager.isSwitching)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .frame(height: 54)
+                    .background(Theme.accentGradient, in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .disabled(manager.isSwitching)
             }
-            .padding(.top, 28)
+            .padding(.top, 32)
 
             Spacer(minLength: 24)
-            Button("稍后再说", action: onFinish)
+            Button("稍后再说（游客浏览）", action: onFinish)
                 .buttonStyle(.plain)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .padding(.bottom, 24)
+                .padding(.bottom, 26)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: 440)
         .frame(maxWidth: .infinity)
     }
-
-    private var appIcon: Image {
-        #if os(macOS)
-        Image(nsImage: NSApplication.shared.applicationIconImage)
-        #else
-        Image("CodaLogo")
-        #endif
-    }
 }
 
-/// Presents the first-launch guide: the disclaimer until its current version is
-/// accepted (every user), and the sign-in step only for users without any account.
+/// Presents the first-launch guide: disclaimer until accepted, and sign-in for users without an account.
 struct FirstLaunchOnboarding: ViewModifier {
-    // Shared instance: on iOS this modifier sits outside the window's environmentObject injection.
     @ObservedObject private var account = AccountStore.shared
     @AppStorage("onboarding.completed") private var completed = false
     @AppStorage(Disclaimer.acceptedVersionKey) private var acceptedDisclaimer = 0
@@ -156,7 +137,6 @@ struct FirstLaunchOnboarding: ViewModifier {
         content
             .task {
                 guard !CodaPaths.isOfflineUITest else { return }
-                // Existing users (saved accounts or an active session) skip the sign-in step.
                 if !completed, account.hasAuthCookie || !MusicAccountManager.shared.accounts.isEmpty {
                     completed = true
                 }
@@ -175,17 +155,10 @@ struct FirstLaunchOnboarding: ViewModifier {
             }
     }
 
-    /// Declining quits. iOS has no public quit API: return to the Home Screen
-    /// first (the system suspend animation), then exit. The disclaimer stays
-    /// unaccepted, so it is shown again on next launch.
     private var declineHandler: (() -> Void)? {
-        #if os(macOS)
-        return { NSApplication.shared.terminate(nil) }
-        #else
-        return {
+        {
             UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { exit(0) }
         }
-        #endif
     }
 }

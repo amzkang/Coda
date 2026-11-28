@@ -151,13 +151,7 @@ struct AlbumDetailView: View {
             guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
             album = response.album
             tracks = response.songs
-            if account.provider != .qq { isLoading = false }
-            if account.provider == .qq { isSubscribed = account.likedAlbums.contains { $0.id == albumID } }
-            if account.provider == .qishui, account.isLoggedIn {
-                await account.refreshSublists(force: force)
-                guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-                isSubscribed = account.likedAlbums.contains { $0.id == albumID }
-            } else if account.provider.supports(.collectionAlbums), account.isLoggedIn, let dynamic = try? await NeteaseAPI.albumDynamic(id: albumID) {
+            if account.provider.supports(.collectionAlbums), account.isLoggedIn, let dynamic = try? await NeteaseAPI.albumDynamic(id: albumID) {
                 guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
                 isSubscribed = dynamic.isSub ?? false
             }
@@ -250,7 +244,6 @@ struct AlbumDetailView: View {
                 guard binding == MusicProviderContext.shared.authenticationKey else { return }
                 isSubscribed = target
                 ToastCenter.shared.show(isSubscribed ? String(localized: "已收藏专辑") : String(localized: "已取消收藏"))
-                if account.provider == .qishui || account.provider == .qq { await account.refreshSublists() }
             } catch {
                 guard binding == MusicProviderContext.shared.authenticationKey else { return }
                 ToastCenter.shared.show(error.localizedDescription)

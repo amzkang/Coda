@@ -141,10 +141,12 @@ final class KugouMusicAPI {
     }
 
     func membershipStatus(credentials: [String: String]) async throws -> MusicMembership {
+        try await membershipDetails(credentials: credentials).membership
+    }
+
+    func membershipDetails(credentials: [String: String]) async throws -> (membership: MusicMembership, expiresAt: Date?) {
         let mid = credentials["KUGOU_API_MID"] ?? credentials["mid"] ?? "-"
         let dfid = credentials["dfid"] ?? credentials["DFID"] ?? "-"
-        // Build from this saved account only, without swapping the active
-        // playback session or including another account's cookie.
         var params: [String: String] = [
             "appid": appid, "clientver": clientver, "clienttime": "\(Int(Date().timeIntervalSince1970))",
             "mid": mid, "dfid": dfid, "uuid": "-", "busi_type": "concept",
@@ -154,7 +156,97 @@ final class KugouMusicAPI {
         params["signature"] = androidSignature(params: params, data: "")
         let result = try await request("/v1/get_union_vip", baseURL: "https://kugouvip.kugou.com", method: "GET", params: params, body: nil,
                                        headers: ["User-Agent": androidUA, "mid": mid, "dfid": dfid])
-        return MusicMembership.kugou(result.json)
+        return MusicMembership.kugouDetails(result.json)
+    }
+
+    // MARK: - Concept Edition Profile & Daily VIP Claim (ported from MusicGo PC)
+
+    struct DailyConceptVIPResult: Equatable {
+        let didClaimNow: Bool
+        let message: String
+    }
+
+    /// Fetches user nickname & avatar from `usercenter.kugou.com/v3/get_my_info`
+    /// using zero-padded raw RSA encryption, useful after credential/token import.
+    @discardableResult
+    func refreshUserProfile() async -> Bool {
+        let auth = KugouMusicAuth.shared
+        guard auth.isLoggedIn, let uidNum = Int(auth.userId) else { return false }
+        let now = Int(Date().timeIntervalSince1970)
+        guard let payload = try? JSONSerialization.data(withJSONObject: ["token": auth.token, "clienttime": now], options: [.sortedKeys]),
+              let encrypted = Self.rsaEncryptRaw(payload, publicKeyBase64: rsaPublicKeyBase64) else {
+            return false
+        }
+        let body: [String: Any] = [
+            "visit_time": now,
+            "usertype": 1,
+            "p": encrypted.kgHexString.uppercased(),
+            "userid": uidNum,
+        ]
+        guard let response = try? await gatewayRequest(
+            "/v3/get_my_info",
+            method: "POST",
+            params: ["plat": "1", "userid": auth.userId, "token": auth.token],
+            data: body,
+            headers: ["x-router": "usercenter.kugou.com"]
+        ) else { return false }
+        let json = response.json
+        let data = json["data"] as? [String: Any] ?? json
+        let nick = Self.string(data["nick_name"] ?? data["nickname"] ?? data["username"])
+        let rawAvatar = Self.string(data["pic"] ?? data["head"] ?? data["avatar"])
+            .replacingOccurrences(of: "{size}", with: "240")
+        if !nick.isEmpty || !rawAvatar.isEmpty {
+            auth.updateProfile(nickname: nick.isEmpty ? nil : nick, avatar: rawAvatar.isEmpty ? nil : rawAvatar)
+            return true
+        }
+        return false
+    }
+
+    /// Reports a listen-song task and claims the daily 1-day Kugou Concept Edition VIP.
+    func claimDailyConceptVIPIfNeeded(mixSongID: String?, force: Bool = false) async -> DailyConceptVIPResult {
+        let auth = KugouMusicAuth.shared
+        guard auth.isLoggedIn else {
+            return .init(didClaimNow: false, message: "请先登录酷狗概念版账号")
+        }
+        let today = KugouMusicAuth.todayDateString()
+        if !force, auth.hasClaimedDailyVIPToday {
+            return .init(didClaimNow: false, message: "今日已领取概念版 VIP")
+        }
+        let mixID = Int(mixSongID ?? "") ?? 666_075_191
+        do {
+            _ = try? await gatewayRequest(
+                "/youth/v2/report/listen_song",
+                method: "POST",
+                params: ["clientver": "10566", "userid": auth.userId, "token": auth.token],
+                data: ["mixsongid": mixID],
+                headers: [
+                    "User-Agent": "Android13-1070-10566-201-0-ReportPlaySongToServerProtocol-wifi",
+                    "Content-Type": "application/json; charset=utf-8",
+                ]
+            )
+            let res = try await gatewayRequest(
+                "/youth/v1/recharge/receive_vip_listen_song",
+                method: "POST",
+                params: [
+                    "source_id": "90139",
+                    "receive_day": "1",
+                    "userid": auth.userId,
+                    "token": auth.token,
+                ],
+                data: nil,
+                headers: ["Content-Type": "application/x-www-form-urlencoded"]
+            )
+            let status = Self.int(res.json["status"])
+            let errorCode = Self.int(res.json["error_code"] ?? res.json["errcode"])
+            auth.markDailyVIPClaimed(dateString: today)
+            if status == 1 && errorCode == 0 {
+                return .init(didClaimNow: true, message: "已成功领取今日 1 天概念版 VIP")
+            }
+            let serverMsg = Self.string(res.json["error_msg"] ?? res.json["message"])
+            return .init(didClaimNow: false, message: serverMsg.isEmpty ? "今日概念版 VIP 权益已更新" : serverMsg)
+        } catch {
+            return .init(didClaimNow: false, message: "领取失败：\(error.localizedDescription)")
+        }
     }
 
     func userPlaylists() async throws -> [ProviderPlaylist] {
@@ -2911,8 +3003,6 @@ final class KugouMusicAPI {
                 coverURL: coverURL,
                 duration: song.duration,
                 source: song.source,
-                qqMid: song.qqMid,
-                qqMediaMid: song.qqMediaMid,
                 kugouHash: song.kugouHash,
                 kugouAlbumAudioId: song.kugouAlbumAudioId,
                 kugouMixSongID: song.kugouMixSongID,

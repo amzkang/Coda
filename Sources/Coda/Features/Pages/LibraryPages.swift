@@ -113,7 +113,7 @@ struct CloudView: View {
     /// 云盘写操作绑定发起时的账号；账号切换后丢弃结果。
     private var cloudSession: String? {
         guard account.isLoggedIn else { return nil }
-        return account.provider == .netease ? NeteaseClient.shared.authenticationFingerprint : account.offlineScope
+        return account.offlineScope
     }
     private var trackLayout = MusicLibraryTrackLayout()
     @ObservedObject private var resource = SidebarResources.cloud
@@ -206,17 +206,6 @@ struct CloudView: View {
                           } : nil, layout: layout)
                 .musicLibraryTrackPanel(trackLayout.usesPanel)
         } footer: {
-            if account.provider == .qq {
-                ForEach(items.filter { $0.simpleSong == nil }) { item in
-                    HStack {
-                        Label(item.songName ?? "云盘文件", systemImage: "doc")
-                        Spacer()
-                        Text("未匹配曲库").foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, Theme.Layout.contentInset)
-                    .padding(.vertical, Theme.Spacing.control)
-                }
-            }
             PlayerClearanceSpacer()
         }
         .loadingCrossfade(isLoading && items.isEmpty)

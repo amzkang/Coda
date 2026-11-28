@@ -120,18 +120,13 @@ final class PlayerService: ObservableObject {
     }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
-    private let qishuiContinuation = QishuiQueueContinuation()
-    private var qishuiFeedDrained = false
-    @Published private var isLoadingQishuiFeed = false
-    @Published private(set) var pendingQishuiScene: QishuiListeningScene?
     @Published private var fmLoadID: UUID?
 
     var showsPlaybackLoading: Bool {
-        isLoadingQishuiFeed || fmLoadID != nil
+        fmLoadID != nil
             || (isPlaying && (trackResolution?.generation == resolveGeneration || isBuffering))
     }
     @Published private var trackResolution: (generation: Int, task: Task<Void, Never>)?
-    private var qishuiPrefetch: (trackID: String, quality: AudioQuality, task: Task<Void, Never>)?
     @Published private(set) var isPlaying = false {
         didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting() }
     }
@@ -142,7 +137,6 @@ final class PlayerService: ObservableObject {
     typealias AudioQualityBadgeState = PlaybackState.AudioQualityBadge
     /// Keep the last resolved badge while the next stream is being resolved.
     @Published private(set) var audioQualityBadgeState: AudioQualityBadgeState?
-    @Published private(set) var servedQishuiQualityOption: AudioQualityOption?
     @Published private(set) var servedQuality: String? {
         didSet {
             // A third-party stream keeps its "external source" badge; the
@@ -252,10 +246,7 @@ final class PlayerService: ObservableObject {
     private var advancingAfterFailure = false
     private var scrobbled = false
     private var reportingBitrate: Int?
-    private let historyReporter = PlaybackHistoryReporter()
     private let kugouReporter = KugouPlaybackReporter()
-    private let cloudHistoryReporter = CloudHistoryReporter()
-    private var historySession: PlaybackHistoryReporter.Session?
 
     // MARK: - Offline playback (downloads)
 
@@ -434,39 +425,6 @@ final class PlayerService: ObservableObject {
             currentIndex = tracks.firstIndex(where: { $0.id == startTrack.id }) ?? 0
         }
         startPlaying(activeQueue[currentIndex])
-        qishuiContinuation.reset()
-    }
-
-    func playQishuiScene(_ scene: QishuiListeningScene) {
-        guard MusicProviderContext.shared.current == .qishui, pendingQishuiScene != scene else { return }
-        pause()
-        let outgoing = currentTrack
-        let played = QishuiPlayedMedia(track: outgoing, position: progress)
-        let state = QishuiMusicAPI.shared.feedState(.scene(scene))
-        pendingQishuiScene = scene
-        isLoadingQishuiFeed = true
-        qishuiContinuation.load(state, excluding: [outgoing].compactMap { $0 },
-                                played: [played].compactMap { $0 }) { [weak self] result in
-            guard let self else { return }
-            self.pendingQishuiScene = nil
-            self.isLoadingQishuiFeed = false
-            switch result {
-            case .success(let batch):
-                guard !batch.tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "此场景暂无推荐歌曲"))
-                    return
-                }
-                self.play(tracks: batch.tracks, source: .qishuiFeed(batch.state, playlistID: nil))
-            case .failure(let error):
-                ToastCenter.shared.show(error.localizedDescription)
-            }
-        }
-    }
-
-    private func cancelQishuiFeedLoad() {
-        qishuiContinuation.cancel()
-        pendingQishuiScene = nil
-        isLoadingQishuiFeed = false
     }
 
     func playTrack(_ track: Track) {
@@ -489,15 +447,11 @@ final class PlayerService: ObservableObject {
     }
 
     func togglePlayPause() {
-        if isLoadingQishuiFeed || fmLoadID != nil {
+        if fmLoadID != nil {
             pause()
             return
         }
         guard let track = currentTrack else { return }
-        if !isPlaying, qishuiFeedDrained, source.qishuiFeed?.hasMore == true {
-            advanceToNext(userInitiated: true)
-            return
-        }
         if isPlaying {
             pause()
             return
@@ -517,7 +471,6 @@ final class PlayerService: ObservableObject {
 
     func pause() {
         fmLoadID = nil
-        cancelQishuiFeedLoad()
         if let resolution = trackResolution, resolution.generation == resolveGeneration {
             resolveGeneration += 1
             resolution.task.cancel()
@@ -592,9 +545,6 @@ final class PlayerService: ObservableObject {
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
         guard seconds.isFinite else { return }
         scheduleLyricsResync()
-        cancelQishuiFeedLoad()
-        qishuiFeedDrained = false
-        cloudHistoryReporter.discontinuity()
         kugouReporter.willSeek(position: engine.currentPlaybackTime ?? progress)
         let target = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
         zzTrace("seek target=\(target) item=\(engine.itemID != nil) state=\(engine.state) progress=\(progress)")
@@ -639,7 +589,6 @@ final class PlayerService: ObservableObject {
         do {
             let url: URL
             let served: String?
-            var qishuiOption: AudioQualityOption?
             var bitrate: Int?
             var durationMS: Int?
             var trial = false
@@ -679,7 +628,6 @@ final class PlayerService: ObservableObject {
                 }
                 url = platformURL
                 served = data.resolvedAudioQuality?.rawValue ?? data.level
-                qishuiOption = track.platformSong?.source == .qishui ? data.qishuiQualityOption : nil
                 bitrate = data.br > 0 ? data.br / 1000 : nil
                 durationMS = data.time
                 trial = data.freeTrialInfo != nil
@@ -694,7 +642,6 @@ final class PlayerService: ObservableObject {
             let position = livePlaybackTime
             let previousURL = engine.sourceURL
             let previousQuality = servedQuality
-            let previousQishuiQualityOption = servedQishuiQualityOption
             let previousBitrate = reportingBitrate
             let previousDuration = duration
             let previousTrial = isTrial
@@ -721,7 +668,6 @@ final class PlayerService: ObservableObject {
             isReplacingQualityStream = true
             progress = position
             servedQuality = served
-            servedQishuiQualityOption = qishuiOption
             reportingBitrate = bitrate
             isTrial = trial
             unblockSource = external?.displayName
@@ -741,7 +687,6 @@ final class PlayerService: ObservableObject {
                 }
             } else if let previousURL {
                 servedQuality = previousQuality
-                servedQishuiQualityOption = previousQishuiQualityOption
                 reportingBitrate = previousBitrate
                 duration = previousDuration
                 NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
@@ -940,17 +885,8 @@ final class PlayerService: ObservableObject {
 
     // MARK: - Personal FM
 
-    func startFM(qqScene: QQMusicRecommendationMode? = nil) {
-        let switchesScene = qqScene?.id != qqFMSceneID
-        guard fmLoadID == nil, !isFMMode || !isPlaying || switchesScene else { return }
-        if MusicProviderContext.shared.current == .qq {
-            PlatformMusicAPI.shared.resetQQFM(scene: qqScene)
-            // Songs prefetched for another mode must not play in this one.
-            if switchesScene { fmUpcoming = [] }
-            qqFMSceneID = qqScene?.id
-        }
-        qishuiContinuation.reset()
-        qishuiFeedDrained = false
+    func startFM() {
+        guard fmLoadID == nil, !isFMMode || !isPlaying else { return }
         recordRecent(.fm)
         isFMMode = true
         shuffleEnabled = false
@@ -1007,13 +943,11 @@ final class PlayerService: ObservableObject {
     // MARK: - Advancing
 
     private func advanceToNext(userInitiated: Bool) {
-        if pendingQishuiScene != nil { cancelQishuiFeedLoad() }
         let step = PlaybackAdvancePlan.next(
             queueCount: activeQueue.count, currentIndex: currentIndex,
             hasPlayNext: !playNextList.isEmpty, isFM: isFMMode,
             offlineHasCandidates: usesOfflineQueue && !nextCandidates().isEmpty,
-            repeatMode: repeatMode, qishuiFeed: source.qishuiFeed,
-            isLoadingQishuiFeed: isLoadingQishuiFeed)
+            repeatMode: repeatMode)
         switch step {
         case .offline:
             pendingAutoAdvance = !userInitiated
@@ -1028,8 +962,6 @@ final class PlayerService: ObservableObject {
             currentIndex = idx
             pendingAutoAdvance = !userInitiated
             startPlaying(activeQueue[idx])
-        case .loadMoreQishui(let feed):
-            loadMoreQishui(feed, userInitiated: userInitiated)
         case .endOfQueue:
             if userInitiated {
                 ToastCenter.shared.show(String(localized: "已经是最后一首了"))
@@ -1037,38 +969,8 @@ final class PlayerService: ObservableObject {
                 isPlaying = false
                 NowPlayingManager.shared.updateElapsed(progress, rate: 0)
             }
-        case .waitForQishui, .idle:
+        case .idle:
             break
-        }
-    }
-
-    private func loadMoreQishui(_ state: QishuiFeedState, userInitiated: Bool) {
-        pause()
-        qishuiFeedDrained = true
-        isLoadingQishuiFeed = true
-        qishuiContinuation.record(currentTrack, position: progress)
-        let excluded = PlaybackAdvancePlan.qishuiExclusions(
-            queue: queue, playNext: playNextList, current: currentTrack)
-        qishuiContinuation.load(state, excluding: excluded) { [weak self] result in
-            guard let self else { return }
-            self.isLoadingQishuiFeed = false
-            let message: String
-            switch result {
-            case .success(let batch):
-                self.source = self.source.withQishuiFeed(batch.state)
-                let tracks = batch.tracks
-                if !tracks.isEmpty {
-                    self.queue.append(contentsOf: tracks)
-                    if self.shuffleEnabled { self.shuffledQueue.append(contentsOf: tracks) }
-                    self.advanceToNext(userInitiated: userInitiated)
-                    return
-                }
-                message = String(localized: "汽水暂时没有新的推荐歌曲")
-            case .failure(let error):
-                message = error.localizedDescription
-            }
-            self.persistState()
-            ToastCenter.shared.show(message)
         }
     }
 
@@ -1088,7 +990,6 @@ final class PlayerService: ObservableObject {
 
         if repeatMode == .one, !isFMMode {
             scrobbled = false
-            historySession = nil
             seek(to: 0)
             engine.play()
             isPlaying = true
@@ -1102,13 +1003,7 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
-        guard (track.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            return
-        }
         fmLoadID = nil
-        cancelQishuiFeedLoad()
-        qishuiFeedDrained = false
         PlatformMusicAPI.shared.restore(track)
         offlineScan?.cancel()
         offlineScan = nil
@@ -1124,7 +1019,6 @@ final class PlayerService: ObservableObject {
         progress = resumeAt
         duration = track.duration
         reportingBitrate = nil
-        servedQishuiQualityOption = nil
         servedQuality = nil
         unblockSource = nil
         currentUnblockSourceID = nil
@@ -1134,7 +1028,6 @@ final class PlayerService: ObservableObject {
         resolvedLyricsSource = nil
         lyricsLoadFailed = false
         scrobbled = false
-        historySession = nil
         isPlaying = true
         lyricsCursor.activeIndex = nil
         // Before the URL is even resolved: holds the bars still rather than
@@ -1176,7 +1069,7 @@ final class PlayerService: ObservableObject {
         // Resolve the real highest tier before choosing a local cache key. A
         // lower-tier prefetch must never silently override "always highest".
         var highestSource: SongURLData?
-        if settings.alwaysHighestAudioQuality, networkState.connected, track.platformSong?.source != .qishui {
+        if settings.alwaysHighestAudioQuality, networkState.connected {
             highestSource = try? await NeteaseAPI.preferredSongURL(id: track.id,
                 quality: settings.preferredPlaybackQuality, alwaysHighest: true)
             guard generation == resolveGeneration else { return }
@@ -1196,7 +1089,7 @@ final class PlayerService: ObservableObject {
                 if let cached = try await AudioCache.shared.entry(
                     for: track.id,
                     requestedQuality: quality,
-                    requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
+                    requiresServedQuality: false
                 ) {
                     guard generation == resolveGeneration else { return }
                     let lease = await AudioCache.shared.retain(cached)
@@ -1233,7 +1126,6 @@ final class PlayerService: ObservableObject {
         }
 
         var data: SongURLData?
-        var qishuiRefusal: Error?
         do {
             if let highestSource {
                 data = highestSource
@@ -1244,17 +1136,7 @@ final class PlayerService: ObservableObject {
             }
         } catch {
             guard generation == resolveGeneration else { return }
-            if track.platformSong?.source == .qishui {
-                // Without membership or rights, look for the song elsewhere.
-                guard (error as? QishuiError)?.invitesUnblock == true else {
-                    isPlaying = false
-                    ToastCenter.shared.show(error.localizedDescription)
-                    return
-                }
-                qishuiRefusal = error
-            } else if ConnectivityFailure.matches(error) {
-                // A download covers a request that died on the network. Anything
-                // else keeps upstream's path: third-party sources, then the cache.
+            if ConnectivityFailure.matches(error) {
                 if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
                     await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
                     return
@@ -1275,7 +1157,6 @@ final class PlayerService: ObservableObject {
             resolvedURL = track.playbackURL(urlString)
         }
 
-        // NetEase refused the request. Try other providers.
         if resolvedURL == nil || data?.freeTrialInfo != nil {
             if await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt) { return }
         }
@@ -1289,12 +1170,11 @@ final class PlayerService: ObservableObject {
             ) {
                 return
             }
-            handleUnplayable(track, reason: qishuiRefusal?.localizedDescription)
+            handleUnplayable(track, reason: nil)
             return
         }
 
         servedQuality = data?.resolvedAudioQuality?.rawValue ?? data?.level
-        servedQishuiQualityOption = track.platformSong?.source == .qishui ? data?.qishuiQualityOption : nil
         reportingBitrate = data.flatMap { $0.br > 0 ? $0.br / 1000 : nil }
         if data?.freeTrialInfo != nil {
             isTrial = true
@@ -1329,7 +1209,6 @@ final class PlayerService: ObservableObject {
         externalQualityTitle = unblocked.title
         externalBitrate = unblocked.bitrate
         reportingBitrate = unblocked.bitrate.map { $0 / 1000 }
-        servedQishuiQualityOption = nil
         servedQuality = unblocked.quality?.rawValue
         isTrial = false
 
@@ -1394,7 +1273,6 @@ final class PlayerService: ObservableObject {
                 return true
             }
             servedQuality = AudioQualityCheck.localLevel(url: cached.fileURL, reported: cached.metadata.servedQuality)
-            servedQishuiQualityOption = nil
             if case .unblock(let source) = cached.metadata.source {
                 unblockSource = source
                 externalQualityTitle = cachedQualityTitle(cached, track: track)
@@ -1508,10 +1386,6 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration, installationID == engineInstallationID else { return .superseded }
         if loaded {
             itemBecameReady(generation: generation)
-            if track.platformSong?.source == .qishui, asset.url.isFileURL,
-               let option = AudioQualityOption.qishuiLocal(url: asset.url, level: servedQuality, duration: duration) {
-                servedQishuiQualityOption = option
-            }
             progress = livePlaybackTime
             updateLyricsCursor(at: progress)
             lyricsCursor.seekRevision &+= 1
@@ -1727,7 +1601,7 @@ final class PlayerService: ObservableObject {
 
     private func nextCandidates() -> [PlaybackQueueCandidate] {
         PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
-                               fm: fmUpcoming, isFM: isFMMode, repeatAll: repeatMode == .all && source.qishuiFeed == nil)
+                               fm: fmUpcoming, isFM: isFMMode, repeatAll: repeatMode == .all)
     }
 
     /// Everything the prefetch window depends on. `@Published` fires before
@@ -1768,22 +1642,7 @@ final class PlayerService: ObservableObject {
         guard isPlaying, !isBuffering, SettingsManager.shared.enableAudioCache,
               let current = currentTrack,
               QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        else { cancelQishuiPrefetch(); queuePrefetcher.update(nil); return }
-        if current.platformSong?.source == .qishui {
-            queuePrefetcher.update(nil)
-            guard let next = nextCandidates().first?.track.platformSong?.qishui?.trackID else {
-                cancelQishuiPrefetch()
-                return
-            }
-            let quality = SettingsManager.shared.preferredPlaybackQuality
-            guard qishuiPrefetch?.trackID != next || qishuiPrefetch?.quality != quality else { return }
-            cancelQishuiPrefetch()
-            qishuiPrefetch = (next, quality, Task {
-                _ = try? await QishuiMusicAPI.shared.playback(trackID: next, quality: quality)
-            })
-            return
-        }
-        cancelQishuiPrefetch()
+        else { queuePrefetcher.update(nil); return }
         guard !SettingsManager.shared.alwaysHighestAudioQuality else { queuePrefetcher.update(nil); return }
         let upcoming = PrefetchLimits().window(nextCandidates().map(\.track))
         guard !upcoming.isEmpty else { queuePrefetcher.update(nil); return }
@@ -1792,11 +1651,6 @@ final class PlayerService: ObservableObject {
         queuePrefetcher.update(.init(scope: scope, currentTrackID: current.id, tracks: upcoming,
                                      quality: SettingsManager.shared.preferredPlaybackQuality.rawValue,
                                      pendingDownloadTrackIDs: pending))
-    }
-
-    private func cancelQishuiPrefetch() {
-        qishuiPrefetch?.task.cancel()
-        qishuiPrefetch = nil
     }
 
     /// A downloaded copy of the track. Online it must match the chosen quality
@@ -1822,7 +1676,6 @@ final class PlayerService: ObservableObject {
 
     private func playOfflineFile(_ lease: OfflinePlaybackLease, for track: Track, generation: Int,
                                  resumeAt: TimeInterval = 0) async {
-        servedQishuiQualityOption = nil
         servedQuality = AudioQualityCheck.localLevel(url: lease.url, reported: lease.descriptor.identity.quality)
         _ = await installResolvedAsset(AVURLAsset(url: lease.url), for: track, generation: generation,
                                        durationMS: Int(lease.descriptor.duration * 1000),
@@ -1967,26 +1820,15 @@ final class PlayerService: ObservableObject {
 
     private func samplePlaybackReporting(position: TimeInterval, advancing: Bool) {
         kugouReporter.sample(position: position, advancing: advancing)
-        cloudHistoryReporter.sample(position: position, advancing: advancing)
     }
 
     private func scrobbleStartIfNeeded() {
         guard let track = currentTrack else { return }
-        if !isTrial { cloudHistoryReporter.begin(track) }
         kugouReporter.begin(track: track, position: engine.currentPlaybackTime ?? progress)
-        guard historySession == nil else { return }
-        let sourceID = source.sourceID > 0 ? source.sourceID : track.album.id
-        historySession = historyReporter.start(trackID: track.id, sourceID: sourceID,
-            duration: track.duration, quality: servedQuality, fee: track.fee, bitrate: reportingBitrate)
     }
 
     private func scrobbleIfNeeded(completed: Bool) {
-        cloudHistoryReporter.finish()
-        if source.qishuiFeed != nil { qishuiContinuation.record(currentTrack, position: progress) }
         kugouReporter.finish(position: engine.currentPlaybackTime ?? progress, completed: completed)
-        guard let session = historySession, !scrobbled else { return }
-        scrobbled = true
-        historyReporter.finish(session, playbackTime: progress, duration: duration, completed: completed)
     }
 
     // MARK: - Shuffle helpers
@@ -2042,31 +1884,13 @@ final class PlayerService: ObservableObject {
             let songs = try await NeteaseAPI.cloudSongs().data?.compactMap(\.simpleSong) ?? []
             return (songs, .cloud)
         case .recents:
-            if MusicProviderContext.shared.current == .qishui {
-                return (try await NeteaseAPI.recentSongs().map(\.song), .none)
-            }
             guard let uid = AccountStore.shared.profile?.userId else { return nil }
             return (try await NeteaseAPI.playRecords(uid: uid, week: false).map(\.song), .none)
         case .heartbeat:
-            // Regenerated from a fresh seed, the same way the Home card does it.
-            guard let liked = AccountStore.shared.likedSongsPlaylist,
-                  let seed = AccountStore.shared.likedTrackIDs.randomElement() else { return nil }
-            let tracks = try await NeteaseAPI.intelligenceList(songID: seed, playlistID: liked.id)
-            return (tracks, .playlist(liked.id))
+            return nil
         case .playlist:
             let response = try await NeteaseAPI.playlistDetail(id: context.id)
-            if response.playlist.qishuiFeed != nil {
-                return (response.playlist.tracks, response.playlist.playSource)
-            }
-            var tracks = response.playlist.tracks
-            // /v6/playlist/detail only carries the first page of tracks.
-            let remaining = response.playlist.trackIds.map(\.id).dropFirst(tracks.count)
-            for chunk in stride(from: 0, to: remaining.count, by: 500)
-                .map({ Array(remaining.dropFirst($0).prefix(500)) }) {
-                guard let more = try? await NeteaseAPI.songDetails(ids: chunk) else { break }
-                tracks += more.songs
-            }
-            return (tracks, .playlist(context.id))
+            return (response.playlist.tracks, .playlist(context.id))
         }
     }
 
@@ -2096,8 +1920,6 @@ final class PlayerService: ObservableObject {
         currentTrack = session.currentTrack
         playbackAccountID = session.accountID
         playNextList = session.playNext
-        qishuiContinuation.reset()
-        qishuiFeedDrained = false
         source = PlatformMusicAPI.shared.restoredPlaySource(session.source)
         if let mode = RepeatMode(rawValue: session.repeatMode) { repeatMode = mode }
         isFMMode = session.isFM
@@ -2116,11 +1938,9 @@ final class PlayerService: ObservableObject {
     }
 
     func suspendForAccountChange() {
-        cloudHistoryReporter.finish()
         resolveGeneration += 1
         trackResolution?.task.cancel()
         trackResolution = nil
-        cancelQishuiPrefetch()
         scrobbled = true
         pause()
         clearEngine()
@@ -2129,8 +1949,6 @@ final class PlayerService: ObservableObject {
 
     func resetForMusicAccountChange() {
         suspendForAccountChange()
-        qishuiContinuation.reset()
-        qishuiFeedDrained = false
         queue = []; shuffledQueue = []; playNextList = []
         currentTrack = nil; currentIndex = -1
         recentContexts = []; source = .none; fmUpcoming = []
@@ -2155,33 +1973,16 @@ final class PlayerService: ObservableObject {
         guard let data = try? Data(contentsOf: Self.stateFileURL),
               let state = try? JSONDecoder().decode(PlaybackState.self, from: data)
         else { return }
-        // Recents outlive the queue: restore them before bailing out on an
-        // empty queue, or the next played track persists an empty list over
-        // them and the Dock menu loses its history for good.
         recentContexts = Array((state.recentContexts ?? []).prefix(Self.recentContextsLimit))
         if let session = state.session {
             do {
                 try session.validate()
-                guard (session.currentTrack.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else { recentContexts = []; return }
                 session.queue.forEach { PlatformMusicAPI.shared.restore($0) }
                 applyPlaybackSession(session)
                 audioQualityBadgeState = state.audioQualityBadge
                 NowPlayingManager.shared.updateMetadata(for: session.currentTrack, duration: duration)
             } catch { ToastCenter.shared.show(error.localizedDescription) }
             return
-        }
-        guard MusicProviderContext.shared.current == .netease, let legacy = state.legacy, !legacy.queue.isEmpty else { return }
-        queue = legacy.queue
-        shuffleEnabled = legacy.shuffle
-        if shuffleEnabled {
-            shuffledQueue = queue.shuffled()
-        }
-        if let id = legacy.currentID,
-           let idx = activeQueue.firstIndex(where: { $0.id == id }) {
-            currentIndex = idx
-            currentTrack = activeQueue[idx]
-            duration = activeQueue[idx].duration
-            NowPlayingManager.shared.updateMetadata(for: activeQueue[idx], duration: duration)
         }
     }
 

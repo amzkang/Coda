@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Presentation state for the account section. Sheets, alerts and dialogs are
-/// hosted on the settings Form (see `MusicAccountsPresenter`): on iOS a
-/// presentation attached to a Section/row is torn down when the List re-renders.
+/// Presentation state for the Kugou account section in Settings.
 @MainActor
 final class MusicAccountsPresentation: ObservableObject {
     @Published var addingProvider: MusicProvider?
@@ -12,16 +10,18 @@ final class MusicAccountsPresentation: ObservableObject {
 
 struct MusicAccountsSection: View {
     @ObservedObject private var manager = MusicAccountManager.shared
+    @ObservedObject private var account = AccountStore.shared
     @ObservedObject var presentation: MusicAccountsPresentation
+    @State private var isClaimingVIP = false
 
     var body: some View {
-        Section("账号管理") {
-            // Shared scrolling keeps iPadOS 16 finger taps on the cards and
-            // their remove buttons near the row's top and bottom edges.
+        Section("酷狗概念版账号") {
             ScenePreservingScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(manager.accounts) { item in accountCard(item) }
-                    ForEach(guestProviders) { provider in guestCard(provider) }
+                    if manager.accounts.isEmpty || manager.isBrowsingAsGuest(.kugou) {
+                        guestCard
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -29,38 +29,54 @@ struct MusicAccountsSection: View {
             .listRowInsets(EdgeInsets())
             .accessibilityIdentifier("musicAccountCards")
             .disabled(manager.isSwitching)
-            Menu {
-                ForEach(MusicProvider.allCases) { provider in
-                    Button(provider.name) {
-                        // Scanning adds the account to the list; the active platform stays as is.
-                        presentation.addingProvider = provider
+
+            if account.isLoggedIn {
+                Button {
+                    Task { await claimDailyVIP() }
+                } label: {
+                    HStack {
+                        Label(
+                            KugouMusicAuth.shared.hasClaimedDailyVIPToday ? "今日概念版 VIP 已领取（点击重领）" : "领取今日概念版 VIP",
+                            systemImage: KugouMusicAuth.shared.hasClaimedDailyVIPToday ? "checkmark.seal.fill" : "crown.fill"
+                        )
+                        Spacer()
+                        if isClaimingVIP { ProgressView().controlSize(.small) }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                actionLabel("添加账号", systemImage: "person.badge.plus")
+                .disabled(isClaimingVIP || manager.isSwitching)
             }
-            .modifier(AccountActionStyle(isMenu: true))
+
+            Button {
+                presentation.addingProvider = .kugou
+            } label: {
+                actionLabel(manager.accounts.isEmpty ? "登录酷狗概念版" : "添加 / 重新登录账号", systemImage: "person.badge.plus")
+            }
             .disabled(manager.isSwitching)
+
             Button {
                 do {
                     Platform.copyToPasteboard(string: try manager.exportLoginData())
-                    ToastCenter.shared.show("登录数据已复制到剪贴板")
+                    ToastCenter.shared.show("登录凭证已复制到剪贴板")
                 } catch { presentation.errorMessage = error.localizedDescription }
             } label: {
-                actionLabel("导出登录数据到剪贴板", systemImage: "square.and.arrow.up")
+                actionLabel("导出登录凭证到剪贴板", systemImage: "square.and.arrow.up")
             }
-            .modifier(AccountActionStyle())
             .disabled(manager.isSwitching)
+
             Button {
-                do {
-                    let count = try manager.importLoginData(Platform.pasteboardString ?? "")
-                    ToastCenter.shared.show(count > 0 ? "已导入 \(count) 个账号，可在列表中切换" : "当前账号已登录，无需重复导入")
-                } catch { presentation.errorMessage = error.localizedDescription }
+                Task {
+                    do {
+                        let count = try await manager.importLoginData(Platform.pasteboardString ?? "")
+                        ToastCenter.shared.show(count > 0 ? "已导入 \(count) 个酷狗账号" : "当前账号已登录，无需重复导入")
+                    } catch { presentation.errorMessage = error.localizedDescription }
+                }
             } label: {
-                actionLabel("从剪贴板导入登录数据", systemImage: "square.and.arrow.down")
+                actionLabel("从剪贴板导入登录凭证", systemImage: "square.and.arrow.down")
             }
-            .modifier(AccountActionStyle())
             .disabled(manager.isSwitching)
+
             if manager.isSwitching { ProgressView("正在切换账号…") }
         }
         .task(id: "\(manager.currentID ?? "guest")|\(manager.accounts.map { "\($0.id):\($0.credentials.hashValue)" }.sorted().joined(separator: "|"))") {
@@ -68,6 +84,20 @@ struct MusicAccountsSection: View {
             await manager.refreshMemberships()
         }
     }
+
+    private func claimDailyVIP() async {
+        guard !isClaimingVIP else { return }
+        isClaimingVIP = true
+        defer { isClaimingVIP = false }
+        let claimed = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(force: true)
+        if claimed {
+            await manager.refreshMemberships()
+            ToastCenter.shared.show("已触发概念版每日听歌领 VIP")
+        } else {
+            ToastCenter.shared.show("领取请求未完成，请稍后重试")
+        }
+    }
+
     private func accountCard(_ item: MusicAccount) -> some View {
         let isCurrent = manager.currentID == item.id
         return VStack(spacing: 8) {
@@ -91,7 +121,7 @@ struct MusicAccountsSection: View {
             }
             .padding(.top, 4)
             Text(item.nickname).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(item.provider.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text("UID \(item.userID)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             Text(membershipTitle(item))
                 .font(.caption)
                 .foregroundStyle(item.membership?.membership.isMember == true ? Theme.accent : .secondary)
@@ -99,7 +129,7 @@ struct MusicAccountsSection: View {
         }
         .padding(.bottom, 4)
         .padding(12)
-        .frame(width: 132)
+        .frame(width: 148)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.quaternary.opacity(isCurrent ? 0.9 : 0.5)))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(isCurrent ? Theme.accent.opacity(0.6) : .clear, lineWidth: 1))
         .overlay(alignment: .topLeading) {
@@ -126,16 +156,9 @@ struct MusicAccountsSection: View {
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])
         .accessibilityHint(isCurrent ? "使用中" : "轻点切换到此账号")
     }
-    /// Platforms without a saved account, plus the one currently browsed signed out.
-    private var guestProviders: [MusicProvider] {
-        let saved = Set(manager.accounts.map(\.provider))
-        return MusicProvider.allCases.filter { !saved.contains($0) || manager.isBrowsingAsGuest($0) }
-    }
 
-    /// A blank card for a platform with no account: tapping browses it as a guest,
-    /// and its login button adds an account for that platform.
-    private func guestCard(_ provider: MusicProvider) -> some View {
-        let isCurrent = manager.isBrowsingAsGuest(provider)
+    private var guestCard: some View {
+        let isCurrent = manager.isBrowsingAsGuest(.kugou)
         return VStack(spacing: 8) {
             ZStack {
                 Circle().strokeBorder(.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
@@ -154,8 +177,8 @@ struct MusicAccountsSection: View {
             }
             .padding(.top, 4)
             Text(isCurrent ? "游客" : "未登录").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
-            Text(provider.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Button("登录") { presentation.addingProvider = provider }
+            Text(MusicProvider.kugou.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Button("登录") { presentation.addingProvider = .kugou }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(.borderless)
@@ -163,7 +186,7 @@ struct MusicAccountsSection: View {
         }
         .padding(.bottom, 4)
         .padding(12)
-        .frame(width: 132)
+        .frame(width: 148)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.quaternary.opacity(isCurrent ? 0.9 : 0.25)))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(isCurrent ? Theme.accent.opacity(0.6) : Color.secondary.opacity(0.2),
@@ -171,23 +194,10 @@ struct MusicAccountsSection: View {
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onTapGesture {
             guard !isCurrent else { return }
-            Task { await perform { try await manager.browseAsGuest(provider) } }
+            Task { await perform { try await manager.browseAsGuest(.kugou) } }
         }
-        .contextMenu {
-            if !isCurrent {
-                Button("以游客身份浏览", systemImage: "arrow.left.arrow.right") {
-                    Task { await perform { try await manager.browseAsGuest(provider) } }
-                }
-            }
-            Button("登录\(provider.name)", systemImage: "person.badge.plus") { presentation.addingProvider = provider }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])
-        .accessibilityLabel("\(provider.name)，未登录")
-        .accessibilityHint(isCurrent ? "正在以游客身份浏览" : "轻点以游客身份浏览")
     }
 
-    /// The label spans the row so the whole row, not just its text, is tappable.
     private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
         Label(title, systemImage: systemImage)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -200,8 +210,6 @@ struct MusicAccountsSection: View {
     private func membershipTitle(_ item: MusicAccount) -> String { manager.membershipTitle(for: item) }
 }
 
-/// Whether the saved login still works on its platform: green valid, red expired,
-/// gray while checking or when the platform cannot tell.
 struct AccountValidityBadge: View {
     let status: MusicAccountValidity
 
@@ -219,7 +227,6 @@ struct AccountValidityBadge: View {
     }
 }
 
-/// An 8 pt status dot that breathes while a check runs.
 struct StatusDot: View {
     let color: Color
     var isChecking = false
@@ -228,7 +235,6 @@ struct StatusDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // The timeline is paused unless the dot is breathing.
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isPulsing)) { context in
             Circle()
                 .fill(color)
@@ -253,47 +259,6 @@ struct StatusDot: View {
     }
 }
 
-/// macOS Forms draw Buttons bordered and Menus as native pop-up buttons with
-/// their own icon metrics; render all account actions through one button style
-/// and one label layout so icons share a column and titles line up.
-struct AccountActionStyle: ViewModifier {
-    var isMenu = false
-
-    func body(content: Content) -> some View {
-        #if os(macOS)
-        Group {
-            if isMenu {
-                content.menuStyle(.button).menuIndicator(.hidden)
-            } else {
-                content
-            }
-        }
-        // Plain lets a Menu render its SwiftUI label instead of a native pop-up button.
-        .buttonStyle(.plain)
-        .labelStyle(AccountActionLabelStyle())
-        .foregroundStyle(Theme.accent)
-        .tint(Theme.accent)
-        #else
-        content
-        #endif
-    }
-}
-
-#if os(macOS)
-private struct AccountActionLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 8) {
-            configuration.icon
-                .frame(width: 20, alignment: .center)
-            configuration.title
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-    }
-}
-#endif
-
-/// Apply to the settings Form, not to a Section, so presentations survive List updates.
 struct MusicAccountsPresenter: ViewModifier {
     @ObservedObject var presentation: MusicAccountsPresentation
     @ObservedObject private var manager = MusicAccountManager.shared
@@ -318,13 +283,10 @@ struct MusicAccountsPresenter: ViewModifier {
     }
 }
 
+/// Thin wrapper so all callers of `LoginSheet()` open `KugouLoginView`.
 struct LoginSheet: View {
-    /// Set when adding an account from account management: scan for this platform without switching to it.
     var addingProvider: MusicProvider? = nil
-    @EnvironmentObject private var account: AccountStore
     var body: some View {
-        let provider = addingProvider ?? account.provider
-        if provider == .netease { NeteaseLoginSheet(addsAccount: addingProvider != nil) }
-        else { PlatformLoginSheet(provider: provider, addsAccount: addingProvider != nil) }
+        KugouLoginView(addsAccount: addingProvider != nil)
     }
 }

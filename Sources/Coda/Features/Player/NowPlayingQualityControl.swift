@@ -31,7 +31,7 @@ struct NowPlayingQualityControl: View {
     }
 
     private func qualityTitle(_ quality: AudioQuality) -> String {
-        account.provider == .qishui ? quality.displayName : AudioQualityOption.unifiedTitle(quality: quality)
+        AudioQualityOption.unifiedTitle(quality: quality)
     }
 
     private var badgeQuality: AudioQuality? {
@@ -63,20 +63,6 @@ struct NowPlayingQualityControl: View {
 
     private var options: [AudioQualityOption] {
         if playsExternalSource { return externalOptions }
-        if account.provider == .qishui {
-            var options = qualities
-            if let currentQuality {
-                let servedOption = player.servedQishuiQualityOption.flatMap { $0.quality == currentQuality ? $0 : nil }
-                if let index = options.firstIndex(where: { $0.quality == currentQuality }) {
-                    if let servedOption, options[index].title == currentQuality.displayName {
-                        options[index] = servedOption
-                    }
-                } else {
-                    options.append(servedOption ?? .init(quality: currentQuality, title: currentQuality.displayName))
-                }
-            }
-            return options.sorted { (AudioQuality.allCases.firstIndex(of: $0.quality) ?? 0) < (AudioQuality.allCases.firstIndex(of: $1.quality) ?? 0) }
-        }
         return AudioQualityOption.unified(qualities)
     }
 

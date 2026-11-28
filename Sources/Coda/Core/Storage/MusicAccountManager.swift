@@ -26,10 +26,21 @@ final class MusicAccountManager: ObservableObject {
     @Published private(set) var refreshingMembershipIDs: Set<String> = []
     @Published private(set) var failedMembershipIDs: Set<String> = []
     @Published private var validityResults: [String: (credentials: [String: String], status: MusicAccountValidity)] = [:]
-    /// Checks in flight, keyed by account. `.checking` is reported only while
-    /// one runs: a stored `.checking` marker left by a cancelled check kept the
-    /// sidebar badge's 30 Hz pulse (and a window layout per frame) running forever.
     @Published private var validityChecks: [String: UUID] = [:]
+
+    private let key = "music.savedAccounts.v1"
+
+    private init() {
+        if let data = ProviderCredentialDefaults.shared.data(forKey: key),
+           let saved = try? JSONDecoder().decode([MusicAccount].self, from: data) {
+            accounts = saved.filter { $0.provider == .kugou }
+        }
+    }
+
+    var currentAccount: MusicAccount? {
+        guard let id = currentID else { return nil }
+        return accounts.first { $0.id == id }
+    }
 
     func validity(for item: MusicAccount) -> MusicAccountValidity {
         if let result = validityResults[item.id], result.credentials == item.credentials { return result.status }
@@ -42,86 +53,47 @@ final class MusicAccountManager: ObservableObject {
         defer { if validityChecks[item.id] == check { validityChecks[item.id] = nil } }
         let status: MusicAccountValidity
         do {
-            switch item.provider {
-            case .netease:
-                let client = NeteaseClient(configuration: .ephemeral, persistsCookies: false)
-                client.setCookies(item.credentials)
-                let data = try await client.eapi("/nuser/account/get")
-                let response = try client.decoded(NeteaseAPI.AccountResponse.self, from: data)
-                if response.code == 200 {
-                    status = response.profile.map { String($0.userId) == item.userID ? .valid : .invalid } ?? .invalid
-                } else { status = .unknown }
-            case .qq:
-                let auth = QQMusicAuth(persistsSession: false)
-                auth.importCookies(item.credentials, nickname: item.nickname)
-                status = await QQMusicAPI.shared.sessionValidity(credential: auth.collectionCredential)
-            case .qishui:
-                let profile = try await QishuiMusicAPI.shared.profile(credentials: item.credentials)
-                status = QishuiMusicAPI.string(profile["id"]) == item.userID ? .valid : .invalid
-            case .kugou:
-                status = try await KugouMusicAPI.shared.loginValidity(credentials: item.credentials)
-            case .bodian:
-                status = item.credentials["userid"] == item.userID
-                    ? try await BodianMusicAPI.shared.validity(credentials: item.credentials) : .invalid
-            }
-        } catch QishuiError.expiredLogin { status = .invalid }
-        catch NeteaseAPIError.needLogin { status = .invalid }
-        catch is CancellationError { return }
+            status = try await KugouMusicAPI.shared.loginValidity(credentials: item.credentials)
+        } catch is CancellationError { return }
         catch let error as URLError where error.code == .cancelled { return }
         catch { status = .unknown }
-        // A finished answer stays valid for these credentials even if the
-        // caller was cancelled meanwhile; only a changed account discards it.
         guard accounts.contains(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
         validityResults[item.id] = (item.credentials, status)
     }
 
-    private let key = "music.savedAccounts.v1"
-    private init() {
-        if let data = ProviderCredentialDefaults.shared.data(forKey: key), let saved = try? JSONDecoder().decode([MusicAccount].self, from: data) { accounts = saved }
-    }
     var currentID: String? {
         let account = AccountStore.shared
         guard account.isLoggedIn else { return nil }
-        let uid: String
-        switch account.provider {
-        case .netease: uid = String(account.profile?.userId ?? 0)
-        case .qq: uid = QQMusicAuth.shared.uin
-        case .qishui: uid = QishuiMusicAPI.shared.userID
-        case .bodian: uid = BodianMusicAPI.shared.userID
-        case .kugou: uid = KugouMusicAuth.shared.userId
-        }
-        return "\(account.provider.rawValue):\(uid)"
+        let uid = KugouMusicAuth.shared.userId
+        return uid.isEmpty ? nil : "kugou:\(uid)"
     }
+
     func rememberCurrent() throws {
         let account = AccountStore.shared
         guard let id = currentID, let profile = account.profile else { return }
-        let credentials: [String: String]
-        switch account.provider {
-        case .netease: credentials = NeteaseClient.shared.authenticationCookies()
-        case .qq: credentials = QQMusicAuth.shared.exportedCredentials
-        case .qishui: credentials = QishuiMusicAPI.shared.credentials
-        case .bodian: credentials = BodianMusicAPI.shared.credentials
-        case .kugou: credentials = KugouMusicAuth.shared.exportedCredentials
-        }
-        var item = MusicAccount(id: id, provider: account.provider, userID: String(id.dropFirst(account.provider.rawValue.count + 1)), nickname: profile.nickname, credentials: credentials)
+        let credentials = KugouMusicAuth.shared.exportedCredentials
+        var item = MusicAccount(id: id, provider: .kugou, userID: KugouMusicAuth.shared.userId,
+                                nickname: profile.nickname, credentials: credentials)
         let existing = accounts.first { $0.id == id }
         item.membership = existing?.membership
         item.avatarURL = profile.avatarUrl.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
     }
+
     struct LoginTransfer: Codable {
         let format: String
         let version: Int
         let accounts: [MusicAccount]
     }
 
-    private enum TransferError: LocalizedError {
-        case empty, invalid
+    enum TransferError: LocalizedError {
+        case empty, invalid, invalidCredentials
         var errorDescription: String? {
             switch self {
-            case .empty: return "没有可导出的登录数据，请先登录账号。"
-            case .invalid: return "剪贴板中没有有效的 Coda 登录数据，或数据版本不受支持。"
+            case .empty: return "没有可导出的登录数据，请先登录酷狗概念版账号。"
+            case .invalid: return "剪贴板中未识别到有效的酷狗凭证（支持导出 JSON、MusicGo 配置或 userid/token）。"
+            case .invalidCredentials: return "酷狗凭证无效或已过期，请核对 User ID 与 Token 后重试。"
             }
         }
     }
@@ -135,52 +107,124 @@ final class MusicAccountManager: ObservableObject {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Product/version validation happens before accessing or writing credentials.
-    static func decodeLoginTransfer(_ text: String) throws -> LoginTransfer {
-        guard text.utf8.count <= 5_000_000,
-              let transfer = try? JSONDecoder().decode(LoginTransfer.self, from: Data(text.utf8)),
-              transfer.format == "coda-login", transfer.version == 1,
-              !transfer.accounts.isEmpty, transfer.accounts.count <= 100 else { throw TransferError.invalid }
-        return transfer
-    }
+    /// Parses multiple credential formats:
+    /// 1) Coda / MusicGo transfer JSON (`coda-login`)
+    /// 2) Flat JSON (`{"userid":"...","token":"..."}`) or PC MusicGo `config.json` snippet (`"酷狗概念版": {...}`)
+    /// 3) Cookie / key-value lines (`userid=123; token=abc`)
+    static func parseImportedCredentials(_ rawText: String) throws -> [MusicAccount] {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 5_000_000 else { throw TransferError.invalid }
 
-    /// Validate the entire payload before writing; importing never replaces the active session.
-    func importLoginData(_ text: String) throws -> Int {
-        guard !isSwitching else { throw MusicProviderError.unsupported }
-        let transfer = try Self.decodeLoginTransfer(text)
-        var seen = Set<String>()
-        for item in transfer.accounts {
-            guard !item.userID.isEmpty, item.userID != "0",
-                  item.id == "\(item.provider.rawValue):\(item.userID)",
-                  seen.insert(item.id).inserted else { throw TransferError.invalid }
-            switch item.provider {
-            case .netease:
-                guard Int(item.userID).map({ $0 > 0 }) == true,
-                      item.credentials["MUSIC_U"]?.isEmpty == false else { throw TransferError.invalid }
-            case .qq:
-                let candidate = QQMusicAuth(persistsSession: false)
-                candidate.importCookies(item.credentials, nickname: item.nickname)
-                guard candidate.uin == item.userID, !item.credentials.isEmpty else { throw TransferError.invalid }
-            case .qishui:
-                guard item.credentials["userid"] == item.userID, QishuiMusicAPI.validSessionID(item.credentials["sessionid"] ?? "") else { throw TransferError.invalid }
-            case .bodian:
-                guard item.credentials["userid"] == item.userID, BodianMusicAPI.validSession(item.credentials) else { throw TransferError.invalid }
-            case .kugou:
+        // Format 1: coda-login transfer payload
+        if let transfer = try? JSONDecoder().decode(LoginTransfer.self, from: Data(text.utf8)),
+           transfer.format == "coda-login", transfer.version == 1 {
+            let valid = transfer.accounts.filter { item in
                 let uid = (item.credentials["userid"] ?? item.credentials["user_id"] ?? "").filter(\.isNumber)
-                guard uid == item.userID, item.credentials["token"]?.isEmpty == false else { throw TransferError.invalid }
+                return !uid.isEmpty && item.credentials["token"]?.isEmpty == false
+            }
+            if !valid.isEmpty { return valid }
+        }
+
+        // Format 2: Generic JSON object (flat or PC MusicGo config.json pluginVars)
+        if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
+            if let account = extractKugouAccount(from: json) { return [account] }
+            if let pluginVars = json["pluginVars"] as? [String: Any] {
+                for (_, value) in pluginVars {
+                    if let dict = value as? [String: Any], let account = extractKugouAccount(from: dict) {
+                        return [account]
+                    }
+                }
+            }
+            for (_, value) in json {
+                if let dict = value as? [String: Any], let account = extractKugouAccount(from: dict) {
+                    return [account]
+                }
             }
         }
-        // Capture current credentials in the same write so a storage failure is atomic.
+
+        // Format 3: Cookie or key=value pairs (`userid=xxx; token=yyy`)
+        var kv: [String: String] = [:]
+        let separators = CharacterSet(charactersIn: ";\n&")
+        for part in text.components(separatedBy: separators) {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let k = String(trimmed[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty, !v.isEmpty { kv[k] = v }
+        }
+        if let account = extractKugouAccount(from: kv) { return [account] }
+
+        throw TransferError.invalid
+    }
+
+    private static func extractKugouAccount(from dict: [String: Any]) -> MusicAccount? {
+        func str(_ keys: [String]) -> String {
+            for k in keys {
+                if let s = dict[k] as? String, !s.isEmpty { return s }
+                if let n = dict[k] as? NSNumber { return n.stringValue }
+            }
+            return ""
+        }
+        let uid = str(["userid", "user_id", "uid"]).filter(\.isNumber)
+        let token = str(["token", "user_token"])
+        guard !uid.isEmpty, !token.isEmpty else { return nil }
+        var creds: [String: String] = ["userid": uid, "token": token]
+        let nick = str(["nickname", "nick_name"])
+        if !nick.isEmpty { creds["nickname"] = nick }
+        let avatar = str(["avatar", "pic"])
+        if !avatar.isEmpty { creds["avatar"] = avatar }
+        let mid = str(["KUGOU_API_MID", "mid"])
+        if !mid.isEmpty { creds["KUGOU_API_MID"] = mid }
+        let dfid = str(["dfid", "DFID"])
+        if !dfid.isEmpty { creds["dfid"] = dfid }
+        _ = KugouMusicAuth.ensureDevice(&creds)
+        return MusicAccount(
+            id: "kugou:\(uid)",
+            provider: .kugou,
+            userID: uid,
+            nickname: nick.isEmpty ? "酷狗用户 \(uid)" : nick,
+            credentials: creds,
+            avatarURL: avatar.isEmpty ? nil : avatar
+        )
+    }
+
+    /// Imports credentials from clipboard / text and activates if not currently signed in.
+    @discardableResult
+    func importLoginData(_ text: String, activateIfLoggedOut: Bool = true) async throws -> Int {
+        guard !isSwitching else { throw MusicProviderError.unsupported }
+        let parsed = try Self.parseImportedCredentials(text)
         let activeID = currentID
-        let imported = transfer.accounts.filter { $0.id != activeID }
+        let imported = parsed.filter { $0.id != activeID }
         let importedIDs = Set(imported.map(\.id))
         try persist(accounts.filter { !importedIDs.contains($0.id) } + imported)
+
+        if activateIfLoggedOut, currentID == nil, let first = parsed.first {
+            try await select(first)
+        }
         return imported.count
+    }
+
+    /// Direct login with manual `userid` + `token` (plus optional `mid`/`dfid`).
+    func loginWithCredentials(userID: String, token: String, mid: String? = nil, dfid: String? = nil) async throws {
+        let uid = userID.trimmingCharacters(in: .whitespacesAndNewlines).filter(\.isNumber)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !uid.isEmpty, !cleanToken.isEmpty else { throw TransferError.invalidCredentials }
+        var creds: [String: String] = ["userid": uid, "token": cleanToken]
+        if let mid = mid?.trimmingCharacters(in: .whitespacesAndNewlines), !mid.isEmpty { creds["KUGOU_API_MID"] = mid }
+        if let dfid = dfid?.trimmingCharacters(in: .whitespacesAndNewlines), !dfid.isEmpty { creds["dfid"] = dfid }
+        _ = KugouMusicAuth.ensureDevice(&creds)
+
+        let validity = try await KugouMusicAPI.shared.loginValidity(credentials: creds)
+        if validity == .invalid { throw TransferError.invalidCredentials }
+
+        try await saveAndActivate(provider: .kugou, credentials: creds, nickname: "酷狗用户 \(uid)")
     }
 
     private func persist(_ next: [MusicAccount]) throws {
         let data = try JSONEncoder().encode(next)
-        guard ProviderCredentialDefaults.shared.set(data, forKey: key) else { throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1) }
+        guard ProviderCredentialDefaults.shared.set(data, forKey: key) else {
+            throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
+        }
         accounts = next
     }
 
@@ -191,37 +235,18 @@ final class MusicAccountManager: ObservableObject {
         }
     }
 
-    /// Refreshes one saved account's login validity and membership.
     func refreshStatus(of item: MusicAccount) async {
         guard refreshingMembershipIDs.insert(item.id).inserted else { return }
         defer { refreshingMembershipIDs.remove(item.id) }
         await checkValidity(item)
         guard !Task.isCancelled else { return }
         do {
-            let membership: MusicMembership
-            switch item.provider {
-            case .netease:
-                let client = NeteaseClient(configuration: .ephemeral, persistsCookies: false)
-                client.setCookies(item.credentials)
-                let data = try await client.eapi("/music-vip-membership/client/vip/info", ["userId": item.userID])
-                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-                membership = MusicMembership.netease(json)
-            case .qq:
-                let auth = QQMusicAuth(persistsSession: false)
-                auth.importCookies(item.credentials, nickname: item.nickname)
-                membership = try await auth.membershipStatus()
-            case .qishui:
-                membership = try await QishuiMusicAPI.shared.membership(credentials: item.credentials)
-            case .kugou:
-                membership = try await KugouMusicAPI.shared.membershipStatus(credentials: item.credentials)
-            case .bodian:
-                membership = try await BodianMusicAPI.shared.membership(credentials: item.credentials)
-            }
+            let details = try await KugouMusicAPI.shared.membershipDetails(credentials: item.credentials)
             guard !Task.isCancelled,
                   let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
-            guard membership != .unknown else { failedMembershipIDs.insert(item.id); return }
+            guard details.membership != .unknown else { failedMembershipIDs.insert(item.id); return }
             var next = accounts
-            next[index].membership = .init(membership: membership, checkedAt: Date())
+            next[index].membership = .init(membership: details.membership, checkedAt: Date(), expiresAt: details.expiresAt)
             try persist(next)
             failedMembershipIDs.remove(item.id)
         } catch is CancellationError { return }
@@ -233,73 +258,23 @@ final class MusicAccountManager: ObservableObject {
         }
     }
 
-    /// Membership line shown under an account in settings and the sidebar.
     func membershipTitle(for item: MusicAccount) -> String {
         if refreshingMembershipIDs.contains(item.id), item.membership == nil { return "查询中…" }
-        let title = item.membership?.membership.rawValue ?? MusicMembership.unknown.rawValue
+        let title = item.membership?.formattedTitle ?? MusicMembership.unknown.rawValue
         return failedMembershipIDs.contains(item.id) && item.membership != nil ? title + "（待更新）" : title
     }
-    func selectProvider(_ provider: MusicProvider) async throws {
-        guard !isSwitching, provider != AccountStore.shared.provider else { return }
-        if let saved = accounts.last(where: { $0.provider == provider }) { try await select(saved); return }
+
+    func isBrowsingAsGuest(_ provider: MusicProvider = .kugou) -> Bool {
+        !AccountStore.shared.isLoggedIn
+    }
+
+    func browseAsGuest(_ provider: MusicProvider = .kugou) async throws {
+        guard !isSwitching, !isBrowsingAsGuest(.kugou) else { return }
         try rememberCurrent()
         isSwitching = true
         defer { isSwitching = false }
-        await activate(provider)
-    }
-    /// Whether the active platform is already being browsed without an account.
-    func isBrowsingAsGuest(_ provider: MusicProvider) -> Bool {
-        AccountStore.shared.provider == provider && !AccountStore.shared.isLoggedIn
-    }
-
-    /// Browses a platform signed out. Accounts stay in the saved list and can be
-    /// switched back to; only this device's local session for the platform is
-    /// cleared, and nothing is revoked on the server.
-    func browseAsGuest(_ provider: MusicProvider) async throws {
-        guard !isSwitching, !isBrowsingAsGuest(provider) else { return }
-        try rememberCurrent()
-        try preserveInactiveSession(of: provider)
-        isSwitching = true
-        defer { isSwitching = false }
-        switch provider {
-        case .netease:
-            try NeteaseClient.shared.clearAuthCookies()
-            AccountSnapshotStorage.shared.clear()
-        case .qq: QQMusicAuth.shared.logout()
-        case .qishui: try QishuiMusicAPI.shared.logout()
-        case .bodian: try BodianMusicAPI.shared.logout()
-        case .kugou: KugouMusicAuth.shared.logout()
-        }
-        await activate(provider)
-    }
-
-    /// A platform that is not active may still hold a session; keep it switchable
-    /// before clearing it. NetEase sessions are always saved when leaving the platform.
-    private func preserveInactiveSession(of provider: MusicProvider) throws {
-        guard provider != AccountStore.shared.provider else { return }
-        let session: (userID: String, nickname: String, credentials: [String: String])?
-        switch provider {
-        case .netease: session = nil
-        case .qq:
-            let auth = QQMusicAuth.shared
-            session = auth.isLoggedIn ? (auth.uin, auth.nickname, auth.exportedCredentials) : nil
-        case .qishui:
-            let api = QishuiMusicAPI.shared
-            session = api.isLoggedIn ? (api.userID, api.nickname, api.credentials) : nil
-        case .kugou:
-            let auth = KugouMusicAuth.shared
-            session = auth.isLoggedIn ? (auth.userId, auth.nickname, auth.exportedCredentials) : nil
-        case .bodian:
-            let api = BodianMusicAPI.shared
-            session = api.isLoggedIn ? (api.userID, api.nickname, api.credentials) : nil
-        }
-        guard let session, !session.userID.isEmpty else { return }
-        let id = "\(provider.rawValue):\(session.userID)"
-        guard !accounts.contains(where: { $0.id == id }) else { return }
-        let item = MusicAccount(id: id, provider: provider, userID: session.userID,
-                                nickname: session.nickname.isEmpty ? provider.name : session.nickname,
-                                credentials: session.credentials)
-        try persist(accounts + [item])
+        KugouMusicAuth.shared.logout()
+        await activate(.kugou)
     }
 
     func select(_ item: MusicAccount) async throws {
@@ -307,110 +282,69 @@ final class MusicAccountManager: ObservableObject {
         try rememberCurrent()
         isSwitching = true
         defer { isSwitching = false }
-        // Persist before replacing a session; keychain failure leaves the current login intact.
-        switch item.provider {
-        case .netease: try NeteaseClient.shared.replaceAuthentication(with: item.credentials)
-        case .qq: QQMusicAuth.shared.importCookies(item.credentials, nickname: item.nickname)
-        case .qishui: try QishuiMusicAPI.shared.restore(item.credentials)
-        case .bodian: try BodianMusicAPI.shared.restore(item.credentials)
-        case .kugou: KugouMusicAuth.shared.restore(item.credentials)
-        }
-        await activate(item.provider)
-    }
-    func saveAndActivate(provider: MusicProvider, credentials: [String: String], nickname: String) async throws {
-        guard provider != .netease, !isSwitching else { throw MusicProviderError.unsupported }
-        isSwitching = true
-        defer { isSwitching = false }
-        if provider == .qishui {
-            let verified = try await QishuiMusicAPI.shared.profile(credentials: credentials)
-            guard QishuiMusicAPI.string(verified["id"]) == credentials["userid"] else { throw QishuiError.expiredLogin }
-        } else if provider == .bodian {
-            guard try await BodianMusicAPI.shared.validity(credentials: credentials) == .valid else { throw BodianError.authRequired }
-        }
-        try Task.checkCancellation()
-        try rememberCurrent()
-        let userID: String
-        if provider == .qq {
-            let candidate = QQMusicAuth(persistsSession: false)
-            candidate.importCookies(credentials, nickname: nickname)
-            userID = candidate.uin
-        } else { userID = credentials["userid"] ?? "" }
-        guard !userID.isEmpty else { throw MusicProviderError.missingTrack }
-        let id = "\(provider.rawValue):\(userID)"
-        let item = MusicAccount(id: id, provider: provider, userID: userID, nickname: nickname, credentials: credentials)
-        var next = accounts.filter { $0.id != id }; next.append(item)
-        try persist(next)
-        if provider == .qq { QQMusicAuth.shared.importCookies(credentials, nickname: nickname) }
-        else if provider == .qishui { try QishuiMusicAPI.shared.restore(credentials) }
-        else if provider == .bodian { try BodianMusicAPI.shared.restore(credentials) }
-        else { KugouMusicAuth.shared.restore(credentials) }
-        await activate(provider)
+        KugouMusicAuth.shared.restore(item.credentials)
+        await activate(.kugou)
     }
 
-    /// Saves a QR-scanned account to the list without switching platform or replacing the active session.
-    /// When nobody is signed in, the new account becomes active and its platform is selected.
-    @discardableResult
-    func addAccount(provider: MusicProvider, credentials: [String: String], nickname: String) async throws -> MusicAccount {
+    func saveAndActivate(provider: MusicProvider = .kugou, credentials: [String: String], nickname: String) async throws {
         guard !isSwitching else { throw MusicProviderError.unsupported }
-        var name = nickname
-        var avatar: String?
-        let userID: String
-        switch provider {
-        case .netease:
-            let client = NeteaseClient(configuration: .ephemeral, persistsCookies: false)
-            client.setCookies(credentials)
-            let data = try await client.eapi("/nuser/account/get")
-            guard let profile = try client.decoded(NeteaseAPI.AccountResponse.self, from: data).profile else { throw NeteaseAPIError.needLogin }
-            userID = String(profile.userId)
-            if !profile.nickname.isEmpty { name = profile.nickname }
-            avatar = profile.avatarUrl
-        case .qq:
-            let candidate = QQMusicAuth(persistsSession: false)
-            candidate.importCookies(credentials, nickname: nickname)
-            userID = candidate.uin
-        case .qishui:
-            let verified = try await QishuiMusicAPI.shared.profile(credentials: credentials)
-            guard QishuiMusicAPI.string(verified["id"]) == credentials["userid"] else { throw QishuiError.expiredLogin }
-            userID = credentials["userid"] ?? ""
-        case .kugou:
-            userID = credentials["userid"] ?? ""
-        case .bodian:
-            guard try await BodianMusicAPI.shared.validity(credentials: credentials) == .valid else { throw BodianError.authRequired }
-            userID = credentials["userid"] ?? ""
-            avatar = credentials["avatar"]
-        }
+        isSwitching = true
+        defer { isSwitching = false }
         try Task.checkCancellation()
-        guard !userID.isEmpty, userID != "0" else { throw MusicProviderError.missingTrack }
         try rememberCurrent()
-        let id = "\(provider.rawValue):\(userID)"
-        var item = MusicAccount(id: id, provider: provider, userID: userID, nickname: name, credentials: credentials)
-        let existing = accounts.first { $0.id == id }
-        item.membership = existing?.membership
-        item.avatarURL = avatar.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
+        let userID = (credentials["userid"] ?? credentials["user_id"] ?? "").filter(\.isNumber)
+        guard !userID.isEmpty else { throw MusicProviderError.missingTrack }
+        var normalized = credentials
+        _ = KugouMusicAuth.ensureDevice(&normalized)
+        let id = "kugou:\(userID)"
+        let item = MusicAccount(id: id, provider: .kugou, userID: userID, nickname: nickname, credentials: normalized,
+                                avatarURL: normalized["avatar"])
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
-        let account = AccountStore.shared
-        // With no active session (e.g. first launch), the new account becomes active on its own platform.
-        if !account.isLoggedIn { try await select(item) }
+        KugouMusicAuth.shared.restore(normalized)
+        await activate(.kugou)
+    }
+
+    func addAccount(provider: MusicProvider = .kugou, credentials: [String: String], nickname: String) async throws -> MusicAccount {
+        guard !isSwitching else { throw MusicProviderError.unsupported }
+        let userID = (credentials["userid"] ?? credentials["user_id"] ?? "").filter(\.isNumber)
+        guard !userID.isEmpty else { throw MusicProviderError.missingTrack }
+        var normalized = credentials
+        _ = KugouMusicAuth.ensureDevice(&normalized)
+        let id = "kugou:\(userID)"
+        let item = MusicAccount(id: id, provider: .kugou, userID: userID, nickname: nickname, credentials: normalized,
+                                avatarURL: normalized["avatar"])
+        var next = accounts.filter { $0.id != id }; next.append(item)
+        try persist(next)
+        if currentID == nil {
+            KugouMusicAuth.shared.restore(normalized)
+            await activate(.kugou)
+        }
         return item
     }
 
     func addedMessage(for item: MusicAccount) -> String {
-        currentID == item.id ? "已登录\(item.nickname)" : "已添加\(item.nickname)，可在账号列表中切换"
+        "已添加酷狗概念版账号「\(item.nickname)」"
     }
 
-    private func activate(_ provider: MusicProvider) async {
-        PlayerService.shared.resetForMusicAccountChange()
-        MusicProviderContext.shared.activate(provider)
-        await AccountStore.shared.changeProvider(provider)
-    }
     func forgetCurrent() throws {
         guard let id = currentID else { return }
         try persist(accounts.filter { $0.id != id })
     }
+
     func remove(_ item: MusicAccount) async throws {
-        guard !isSwitching else { return }
-        if currentID == item.id { try await AccountStore.shared.logout() }
-        else { try persist(accounts.filter { $0.id != item.id }) }
+        guard !isSwitching else { throw MusicProviderError.unsupported }
+        if item.id == currentID {
+            try await AccountStore.shared.logout()
+            return
+        }
+        try persist(accounts.filter { $0.id != item.id })
+    }
+
+    private func activate(_ provider: MusicProvider) async {
+        PlayerService.shared.resetForMusicAccountChange()
+        MusicProviderContext.shared.activate(.kugou)
+        await AccountStore.shared.changeProvider(.kugou)
+        await refreshMemberships()
     }
 }

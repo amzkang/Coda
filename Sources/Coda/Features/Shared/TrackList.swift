@@ -472,9 +472,6 @@ struct TrackRow: View {
             player.addToPlayNext(track)
         }
         Divider()
-        if account.provider == .qq {
-            Button("歌曲相关内容") { openDestination(.qqBrowse(.songRelated(track.id))) }
-        }
         let liked = account.isLiked(track.id)
         if account.provider.supportsFavoriteChanges {
         Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {

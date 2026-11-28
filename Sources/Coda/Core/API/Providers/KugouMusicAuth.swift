@@ -11,6 +11,7 @@ final class KugouMusicAuth: ObservableObject {
     @Published private(set) var nickname = ""
     @Published private(set) var avatarURL: URL?
     @Published private(set) var vipBadge: String?
+    @Published private(set) var lastVIPClaimDate: String = ""
 
     private let defaults = ProviderCredentialDefaults.shared
     private let key = "beans.kugou.auth.v2"
@@ -24,7 +25,12 @@ final class KugouMusicAuth: ObservableObject {
     }
 
     var exportedCredentials: [String: String] { auth }
-    func restore(_ value: [String: String]) { auth = value; save(value) }
+    func restore(_ value: [String: String]) {
+        var next = value
+        _ = Self.ensureDevice(&next)
+        auth = next
+        save(next)
+    }
 
     var token: String { auth["token"] ?? "" }
     var mid: String { auth["KUGOU_API_MID"] ?? auth["mid"] ?? Self.defaultMid }
@@ -57,11 +63,43 @@ final class KugouMusicAuth: ObservableObject {
     }
 
     func saveDeviceDFID(_ dfid: String) {
-        guard !dfid.isEmpty else { return }
-        guard auth["dfid"] != dfid else { return }
+        guard !dfid.isEmpty, auth["dfid"] != dfid else { return }
         var next = auth
         next["dfid"] = dfid
         save(next)
+    }
+
+    func updateProfile(nickname: String?, avatar: String?) {
+        var next = auth
+        var changed = false
+        if let nickname, !nickname.isEmpty, next["nickname"] != nickname {
+            next["nickname"] = nickname
+            changed = true
+        }
+        if let avatar, !avatar.isEmpty, next["avatar"] != avatar {
+            next["avatar"] = avatar
+            changed = true
+        }
+        if changed { save(next) }
+    }
+
+    func markDailyVIPClaimed(dateString: String) {
+        guard auth["vip_claim_date"] != dateString else { return }
+        var next = auth
+        next["vip_claim_date"] = dateString
+        save(next)
+    }
+
+    var hasClaimedDailyVIPToday: Bool {
+        auth["vip_claim_date"] == Self.todayDateString()
+    }
+
+    static func todayDateString() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
     }
 
     func logout() {
@@ -73,27 +111,14 @@ final class KugouMusicAuth: ObservableObject {
             self.nickname = ""
             self.avatarURL = nil
             self.vipBadge = nil
+            self.lastVIPClaimDate = ""
             NotificationCenter.default.post(name: .kugouLoginDidUpdate, object: nil)
         }
     }
 
-    #if DEBUG
-    private var persistenceDisabled = false
-    /// 仅供联网测试：在内存中使用给定账号，之后的任何更新都不写入钥匙串。
-    func useInMemoryForTesting(_ value: [String: String]) {
-        persistenceDisabled = true
-        auth = value
-        apply(value)
-    }
-    #endif
-
     private func save(_ value: [String: String]) {
         auth = value
-        #if DEBUG
-        if !persistenceDisabled { defaults.set(value, forKey: key) }
-        #else
         defaults.set(value, forKey: key)
-        #endif
         apply(value)
         updatePublishedState {
             NotificationCenter.default.post(name: .kugouLoginDidUpdate, object: nil)
@@ -107,23 +132,19 @@ final class KugouMusicAuth: ObservableObject {
         let nextNickname = value["nickname"]?.removingPercentEncoding ?? value["nickname"] ?? ""
         let nextAvatarURL = URL(string: value["avatar"] ?? "")
         let vip = Int(value["vipType"] ?? value["vip_type"] ?? "0") ?? 0
+        let claimDate = value["vip_claim_date"] ?? ""
 
-        // URLSession completion handlers may resume on a non-main executor. SwiftUI
-        // observes these properties, so publish the complete auth snapshot on the
-        // main thread as one transaction instead of mutating @Published directly.
         updatePublishedState {
             if self.userId != nextUserId { self.userId = nextUserId }
             if self.isLoggedIn != nextIsLoggedIn { self.isLoggedIn = nextIsLoggedIn }
             if self.nickname != nextNickname { self.nickname = nextNickname }
             if self.avatarURL != nextAvatarURL { self.avatarURL = nextAvatarURL }
-            let nextBadge = vip > 0 ? "VIP" : nil
+            let nextBadge = vip > 0 ? "概念版VIP" : nil
             if self.vipBadge != nextBadge { self.vipBadge = nextBadge }
+            if self.lastVIPClaimDate != claimDate { self.lastVIPClaimDate = claimDate }
         }
     }
 
-    /// Keep authentication/network code synchronous while making every observable
-    /// state change main-thread-only. `sync` is intentional here: callers such as
-    /// `pollQR` must see the new login state before they build the next request.
     private func updatePublishedState(_ update: @escaping () -> Void) {
         if Thread.isMainThread {
             update()
@@ -143,7 +164,7 @@ final class KugouMusicAuth: ObservableObject {
     }
 
     private static var defaultMid: String {
-        calculateMid(seed: "coda-kugou")
+        calculateMid(seed: "musicgo-kugou-concept")
     }
 
     private static func calculateMid(seed: String) -> String {

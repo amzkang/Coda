@@ -8,24 +8,12 @@ enum PlaySource: Codable, Equatable {
     case daily
     case cloud
     case none
-    case qishuiFeed(QishuiFeedState, playlistID: Int?)
 
     var sourceID: Int {
         switch self {
         case .playlist(let id), .album(let id), .artist(let id): return id
-        case .qishuiFeed(_, let playlistID): return playlistID ?? 0
         default: return 0
         }
-    }
-
-    var qishuiFeed: QishuiFeedState? {
-        if case .qishuiFeed(let feed, _) = self { return feed }
-        return nil
-    }
-
-    func withQishuiFeed(_ feed: QishuiFeedState) -> Self {
-        guard case .qishuiFeed(_, let playlistID) = self else { return self }
-        return .qishuiFeed(feed, playlistID: playlistID)
     }
 }
 
@@ -206,10 +194,6 @@ enum PlaybackAdvancePlan {
         /// Play the head of the "play next" list.
         case playNext
         case queue(index: Int)
-        /// The Qishui stream ran out of loaded songs but has more to give.
-        case loadMoreQishui(QishuiFeedState)
-        /// A Qishui batch is already loading and advances when it lands.
-        case waitForQishui
         /// Past the last song with nothing to wrap to.
         case endOfQueue
         case idle
@@ -218,19 +202,14 @@ enum PlaybackAdvancePlan {
     /// - Parameter offlineHasCandidates: offline, and some upcoming song exists
     ///   to scan for a stored copy.
     static func next(queueCount: Int, currentIndex: Int, hasPlayNext: Bool, isFM: Bool,
-                     offlineHasCandidates: Bool, repeatMode: RepeatMode,
-                     qishuiFeed: QishuiFeedState?, isLoadingQishuiFeed: Bool) -> Next {
+                     offlineHasCandidates: Bool, repeatMode: RepeatMode) -> Next {
         if offlineHasCandidates { return .offline }
         if isFM { return .personalFM }
         if hasPlayNext { return .playNext }
         guard queueCount > 0 else { return .idle }
         let index = currentIndex + 1
         if index < queueCount { return .queue(index: index) }
-        if let qishuiFeed, qishuiFeed.hasMore {
-            return isLoadingQishuiFeed ? .waitForQishui : .loadMoreQishui(qishuiFeed)
-        }
-        // A Qishui stream never wraps back to songs it already recommended.
-        guard repeatMode == .all, qishuiFeed == nil else { return .endOfQueue }
+        guard repeatMode == .all else { return .endOfQueue }
         return .queue(index: 0)
     }
 
@@ -243,12 +222,6 @@ enum PlaybackAdvancePlan {
         if index >= 0 { return index }
         guard repeatMode == .all, queueCount > 1 else { return nil }
         return queueCount - 1
-    }
-
-    /// Keeps recent songs out of the next Qishui batch while allowing the
-    /// stream to recommend an older song again after a long session.
-    static func qishuiExclusions(queue: [Track], playNext: [Track], current: Track?) -> [Track] {
-        Array(queue.suffix(200)) + playNext + [current].compactMap { $0 }
     }
 }
 

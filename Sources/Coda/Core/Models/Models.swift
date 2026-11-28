@@ -124,11 +124,10 @@ struct PlaylistDetail: Codable, Hashable {
     var tracks: [Track]
     let specialType: Int
     let updateTime: Int
-    var qishuiFeed: QishuiFeedState?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, coverImgUrl, creator, description, trackCount, playCount
-        case subscribedCount, subscribed, trackIds, tracks, specialType, updateTime, qishuiFeed
+        case subscribedCount, subscribed, trackIds, tracks, specialType, updateTime
     }
 
     init(from decoder: Decoder) throws {
@@ -146,12 +145,10 @@ struct PlaylistDetail: Codable, Hashable {
         tracks = (try? c.decode([Track].self, forKey: .tracks)) ?? []
         specialType = (try? c.decode(Int.self, forKey: .specialType)) ?? 0
         updateTime = (try? c.decode(Int.self, forKey: .updateTime)) ?? 0
-        qishuiFeed = try c.decodeIfPresent(QishuiFeedState.self, forKey: .qishuiFeed)
     }
 
     var playSource: PlaySource {
-        if let qishuiFeed { return .qishuiFeed(qishuiFeed, playlistID: id) }
-        return .playlist(id)
+        .playlist(id)
     }
 
     /// Preserve playlist order even when hydrated song details arrive out of order.
@@ -380,11 +377,6 @@ struct SongURLData: Decodable, Hashable {
         var result = self
         result.level = quality?.rawValue
         return result
-    }
-
-    var qishuiQualityOption: AudioQualityOption? {
-        guard let quality = resolvedAudioQuality else { return nil }
-        return .qishui(quality: quality, bitrate: br, byteCount: size, durationMS: time)
     }
 
     private enum CodingKeys: String, CodingKey {

@@ -195,29 +195,20 @@ extension Array where Element == Track {
 
 extension Track {
     var musicShareURL: URL? {
-        guard let song = platformSong else { return URL(string: "https://music.163.com/#/song?id=\(id)") }
-        if song.source == .qishui, let id = song.qishui?.trackID { return URL(string: "https://music.douyin.com/qishui/share/track?track_id=\(id)") }
-        if song.source == .qq, let mid = song.qqMid { return URL(string: "https://y.qq.com/n/ryqq/songDetail/\(mid)") }
-        if song.source == .kugou, let hash = song.kugouHash { return URL(string: "https://www.kugou.com/song/#hash=\(hash)") }
-        // Bodian serves Kuwo's catalog under the same music ids.
-        if song.source == .bodian, let id = song.bodian?.musicID { return URL(string: "https://www.kuwo.cn/play_detail/\(id)") }
-        return nil
+        guard let song = platformSong, let hash = song.kugouHash else { return nil }
+        return URL(string: "https://www.kugou.com/song/#hash=\(hash)")
     }
 }
 
 extension Track {
     func playbackURL(_ address: String) -> URL? {
-        if platformSong?.source == .qishui, let url = URL(string: address), let local = QishuiAudio.localURL(url) {
-            return local
-        }
-        return remotePlaybackURL(address)
+        remotePlaybackURL(address)
     }
 
     /// KuGou signs and serves some CDN URLs over HTTP; upgrading their scheme
     /// can select a different TLS endpoint with an invalid certificate.
     func remotePlaybackURL(_ address: String) -> URL? {
-        let value = platformSong?.source == .kugou ? address : address.replacingOccurrences(of: "http://", with: "https://")
-        guard let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
         return url
     }
 }

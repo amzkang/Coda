@@ -1,67 +1,49 @@
 import Foundation
 
 enum MusicMembership: String, Codable {
-    case qishuiVIP = "汽水会员"
-    case bodianVIP = "波点会员"
-    case bodianBigVIP = "波点大会员"
     case unknown = "会员状态未知"
     case none = "非会员"
-    case neteasePackage = "音乐包"
-    case neteaseVIP = "黑胶VIP"
-    case neteaseSVIP = "黑胶SVIP"
-    case qqGreen = "绿钻"
-    case qqDeluxe = "豪华绿钻"
-    case qqSuper = "超级会员"
+    case kugouConceptVIP = "概念版VIP"
     case kugouVIP = "VIP会员"
     case kugouDeluxe = "豪华VIP"
     case kugouSuper = "超级VIP"
 
     var isMember: Bool { self != .unknown && self != .none }
 
-    static func netease(_ response: [String: Any], now: Date = Date()) -> Self {
-        guard integer(response["code"]) == 200, let data = response["data"] as? [String: Any] else { return .unknown }
-        let products: [(String, Self)] = [("redplus", .neteaseSVIP), ("associator", .neteaseVIP), ("musicPackage", .neteasePackage)]
-        var recognized = false
-        for (key, tier) in products {
-            guard let product = data[key] as? [String: Any], let end = expiry(product["expireTime"]) else { continue }
-            recognized = true
-            if end > now { return tier }
-        }
-        return recognized ? .none : .unknown
-    }
-
-    static func qq(_ response: [String: Any], now: Date = Date()) -> Self {
-        guard integer(response["code"]) == 0,
-              let rpc = response["req_0"] as? [String: Any], integer(rpc["code"]) == 0,
-              let data = rpc["data"] as? [String: Any], let identity = data["identity"] as? [String: Any] else { return .unknown }
-        func active(_ flag: String, end: String) -> Bool {
-            guard (integer(identity[flag]) ?? 0) > 0 else { return false }
-            return expiry(identity[end]).map { $0 > now } ?? true
-        }
-        // `svip` is a green-diamond identity in this RPC. The separate
-        // HugeVip flag identifies QQ Music's super subscription.
-        if active("HugeVip", end: "HugeVipEnd") { return .qqSuper }
-        if active("LMFlag", end: "LMEnd") || active("svip", end: "overdate") { return .qqDeluxe }
-        if active("vip", end: "overdate") { return .qqGreen }
-        let flags = ["HugeVip", "LMFlag", "svip", "vip"].compactMap { integer(identity[$0]) }
-        return flags.isEmpty ? .unknown : .none
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MusicMembership(rawValue: raw) ?? .unknown
     }
 
     static func kugou(_ response: [String: Any], now: Date = Date()) -> Self {
+        kugouDetails(response, now: now).membership
+    }
+
+    static func kugouDetails(_ response: [String: Any], now: Date = Date()) -> (membership: Self, expiresAt: Date?) {
         guard integer(response["status"]) == 1,
-              let data = response["data"] as? [String: Any], let type = integer(data["vip_type"]) else { return .unknown }
-        if type == 0 { return .none }
-        if let end = expiry(data["expire_time"] ?? data["vip_end_time"]), end <= now { return .none }
-        if let name = data["vip_name"] as? String {
-            if name == "超级VIP" { return .kugouSuper }
-            if name == "豪华VIP" { return .kugouDeluxe }
+              let data = response["data"] as? [String: Any] else { return (.unknown, nil) }
+
+        // Check Concept Edition (busi_type == "concept") inside busi_vip first.
+        if let busiList = data["busi_vip"] as? [[String: Any]],
+           let concept = busiList.first(where: { ($0["busi_type"] as? String) == "concept" }) {
+            let isActiveFlag = (integer(concept["is_vip"]) ?? 1) > 0
+            if let end = expiry(concept["vip_end_time"] ?? concept["expire_time"]), end > now, isActiveFlag {
+                return (.kugouConceptVIP, end)
+            }
         }
-        // get_union_vip's 6 means super VIP; the product code `svip` on
-        // KuGou's purchase pages instead names the deluxe subscription.
+
+        guard let type = integer(data["vip_type"]) else { return (.unknown, nil) }
+        if type == 0 { return (.none, nil) }
+        let mainExpiry = expiry(data["expire_time"] ?? data["vip_end_time"])
+        if let mainExpiry, mainExpiry <= now { return (.none, nil) }
+        if let name = data["vip_name"] as? String {
+            if name == "超级VIP" { return (.kugouSuper, mainExpiry) }
+            if name == "豪华VIP" { return (.kugouDeluxe, mainExpiry) }
+        }
         switch type {
-        case 6: return .kugouSuper
-        case 11: return .kugouDeluxe
-        default: return .kugouVIP
+        case 6: return (.kugouSuper, mainExpiry)
+        case 11: return (.kugouDeluxe, mainExpiry)
+        default: return (.kugouVIP, mainExpiry)
         }
     }
 
@@ -73,7 +55,7 @@ enum MusicMembership: String, Codable {
 
     private static func expiry(_ value: Any?) -> Date? {
         if let number = value as? NSNumber { return timestamp(number.doubleValue) }
-        guard let text = value as? String else { return nil }
+        guard let text = value as? String, !text.isEmpty else { return nil }
         if text.count != 8, let number = Double(text) { return timestamp(number) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -93,4 +75,14 @@ enum MusicMembership: String, Codable {
 struct MusicMembershipSnapshot: Codable {
     let membership: MusicMembership
     let checkedAt: Date
+    var expiresAt: Date? = nil
+
+    var formattedTitle: String {
+        guard membership.isMember, let expiresAt else { return membership.rawValue }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy.MM.dd"
+        return "\(membership.rawValue) · 至 \(formatter.string(from: expiresAt))"
+    }
 }

@@ -81,10 +81,7 @@ struct PlaylistDetailView: View {
     /// Keep its real header mounted while the async snapshot/network load fills
     /// in the tracks, rather than swapping a skeleton for a different hierarchy.
     private var displayedDetail: PlaylistDetail? {
-        if model.loadedScope == account.offlineScope, var detail = model.detail {
-            if account.provider == .qq, let summary = account.createdPlaylists.first(where: { $0.id == playlistID }) {
-                detail.name = summary.name
-            }
+        if model.loadedScope == account.offlineScope, let detail = model.detail {
             return detail
         }
         guard account.authenticatedAccountID != nil,
@@ -398,10 +395,7 @@ struct PlaylistDetailView: View {
     }
 
     private func canSubscribe(_ detail: PlaylistDetail) -> Bool {
-        account.provider.supports(.playlistSubscriptions) && account.isLoggedIn && !isOwnPlaylist && !PlatformMusicAPI.shared.isQQRadio(detail.id) &&
-            (account.provider != .qishui || (detail.qishuiFeed == nil && detail.specialType != 5 &&
-                !PlatformMusicAPI.shared.isQishuiChart(detail.id))) &&
-            (account.provider != .bodian || PlatformMusicAPI.shared.isBodianCollectible(detail.id))
+        account.provider.supports(.playlistSubscriptions) && account.isLoggedIn && !isOwnPlaylist
     }
 
     private func toggleSubscribe(_ detail: PlaylistDetail) {

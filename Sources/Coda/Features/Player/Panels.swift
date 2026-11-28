@@ -169,8 +169,6 @@ struct QueuePanel: View {
             if let current = player.currentTrack {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                        PlaybackHandoffList()
-                            .padding(.bottom, Theme.Spacing.small)
                         sectionLabel("正在播放")
                         QueueRow(track: current, isCurrent: true)
 
@@ -188,7 +186,6 @@ struct QueuePanel: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: Theme.Spacing.control) {
-                        PlaybackHandoffList()
                         EmptyStateView(icon: "list.bullet", title: "播放队列是空的",
                                        subtitle: "播放一些音乐吧")
                     }

@@ -6,9 +6,11 @@ struct LibraryView: View {
     @Binding var showLogin: Bool
     @Environment(\.openDestination) private var openDestination
     @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var accountManager = MusicAccountManager.shared
     @State private var showSettings = false
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
+    @State private var isClaimingVIP = false
     @StateObject private var profileDetail = PanelResource<NeteaseAPI.UserDetailResponse?>(nil)
 
     var phoneLayout = PhonePageLayout()
@@ -94,28 +96,18 @@ struct LibraryView: View {
 
     private var phonePage: some View {
         ProfileDetailPage() {
-            if account.provider.supports(.accountSync) { SyncedLoginButtons() }
             if let profile = account.profile {
-                PlaylistDetailHero(
-                    artworkURL: profile.avatarUrl,
-                    title: profile.nickname,
-                    subtitle: profileSubtitle,
-                    avatarURL: nil,
-                    metadataText: profileMetadata,
-                    circularArtwork: true, showsAvatar: false
-                ) {
-                    profileActions
-                }
+                kugouAccountHeroCard(profile)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                kugouQuickTiles
+                    .padding(.horizontal, 16)
             } else {
-                PlaylistDetailHero(artworkURL: nil, title: String(localized: "我的"),
-                                        subtitle: String(localized: "登录\(account.provider.name)"), avatarURL: nil,
-                                        metadataText: String(localized: "同步我喜欢的音乐、歌单与收藏"),
-                                        circularArtwork: true, showsAvatar: false) {
-                    VStack(spacing: 16) {
-                        Button("登录\(account.provider.name)") { showLogin = true }
-                        profileActions
-                    }
-                }
+                kugouGuestHeroCard
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                kugouQuickTiles
+                    .padding(.horizontal, 16)
             }
             if account.hasAuthCookie {
                 HStack {
@@ -184,6 +176,199 @@ struct LibraryView: View {
         }
     }
 
+    private var vipTitleText: String {
+        if let current = accountManager.currentAccount {
+            return accountManager.membershipTitle(for: current)
+        }
+        return "酷狗概念版"
+    }
+
+    private var isMemberActive: Bool {
+        accountManager.currentAccount?.membership?.membership.isMember == true
+    }
+
+    private func kugouAccountHeroCard(_ profile: UserProfile) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                CachedAsyncImage(url: profile.avatarUrl.flatMap(URL.init(string:))) {
+                    ZStack {
+                        Circle().fill(Theme.accentGradient.opacity(0.25))
+                        Text(String(profile.nickname.prefix(1)))
+                            .font(.title2.bold())
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                .frame(width: 60, height: 60)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1.5))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(profile.nickname)
+                        .font(.title3.bold())
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Image(systemName: isMemberActive ? "crown.fill" : "sparkles")
+                            .font(.caption2)
+                        Text(vipTitleText)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(isMemberActive ? Theme.accent : .secondary)
+                    Text("\(account.userPlaylists.count) 个歌单 · UID \(account.displayUserID)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    let claimedToday = KugouMusicAuth.shared.hasClaimedDailyVIPToday
+                    Button {
+                        Task { await claimDailyVIP() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isClaimingVIP {
+                                ProgressView().controlSize(.mini).tint(.white)
+                            } else {
+                                Image(systemName: claimedToday ? "checkmark.seal.fill" : "crown.fill")
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            Text(claimedToday ? "今日已领 VIP" : "领取今日 VIP")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(claimedToday ? Theme.accent : .white)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background {
+                            if !claimedToday {
+                                Capsule().fill(Theme.accentGradient)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .modifier(OptionalGlassCapsule(enabled: claimedToday))
+                    .disabled(isClaimingVIP)
+
+                    Menu { profileMoreActions } label: {
+                        Label("更多", systemImage: "ellipsis")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlassCapsule(interactive: true)
+
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(16)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var kugouGuestHeroCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(Theme.accentGradient.opacity(0.18))
+                    Image(systemName: "person.crop.circle.badge.plus")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("登录酷狗概念版")
+                        .font(.headline)
+                    Text("同步我喜欢的音乐、歌单、云盘与每日概念版 VIP")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Button { showLogin = true } label: {
+                Label("扫码或导入凭证登录", systemImage: "qrcode.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background(Theme.accentGradient, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(16)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var kugouQuickTiles: some View {
+        let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+        return GlassEffectContainer(spacing: 10) {
+            LazyVGrid(columns: columns, spacing: 10) {
+                quickTile(title: "我喜欢", subtitle: "\(account.likedTrackIDs.count) 首", icon: "heart.fill", tint: .pink) {
+                    if let liked = account.likedSongsPlaylist {
+                        openPhoneShortcut(.playlist(liked.id))
+                    } else {
+                        showLogin = true
+                    }
+                }
+                quickTile(title: "最近播放", subtitle: "收听足迹", icon: "clock.fill", tint: Theme.accent) {
+                    openPhoneShortcut(.recents)
+                }
+                quickTile(title: "离线下载", subtitle: "本地曲库", icon: "arrow.down.circle.fill", tint: .green) {
+                    openPhoneShortcut(.downloaded, requiresLogin: false)
+                }
+                quickTile(title: "酷狗云盘", subtitle: "私有空间", icon: "icloud.fill", tint: .indigo) {
+                    openPhoneShortcut(.cloud)
+                }
+            }
+        }
+    }
+
+    private func quickTile(title: String, subtitle: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.14), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .liquidGlassCard(cornerRadius: 16, interactive: true)
+    }
+
+    private func claimDailyVIP() async {
+        guard !isClaimingVIP else { return }
+        isClaimingVIP = true
+        defer { isClaimingVIP = false }
+        let ok = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(force: true)
+        if ok {
+            await accountManager.refreshMemberships()
+            ToastCenter.shared.show("已领取今日概念版 VIP")
+        } else {
+            ToastCenter.shared.show("领取请求未完成，请稍后重试")
+        }
+    }
+
     private var profileSubtitle: String {
         if account.provider.supports(.profileStatistics) {
             return "Lv.\(profileDetail.value?.level.map(String.init) ?? "—") · 累计听歌 \(profileDetail.value?.listenSongs?.formatted() ?? "—") 首"
@@ -232,7 +417,6 @@ struct LibraryView: View {
         List {
             // Profile / Login header
             Section {
-                if account.provider.supports(.accountSync) { SyncedLoginButtons() }
                 if let profile = account.profile {
                     profileHeader(profile)
                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 16, trailing: 0))
@@ -487,4 +671,16 @@ struct LibraryView: View {
         } else { Text(account.provider.name) }
     }
 
+}
+
+private struct OptionalGlassCapsule: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.liquidGlassCapsule(interactive: true)
+        } else {
+            content
+        }
+    }
 }

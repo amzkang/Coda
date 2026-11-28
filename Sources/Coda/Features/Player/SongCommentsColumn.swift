@@ -77,7 +77,6 @@ struct SongCommentsColumn: View {
 
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if account.provider == .netease { composer }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, flushPanelEdges ? 0 : Theme.Layout.contentInset)
@@ -118,7 +117,7 @@ struct SongCommentsColumn: View {
                             Button("重新加载") { Task { await model.reload() } }
                                 .buttonStyle(.bordered)
                             if account.authenticatedAccountID == nil {
-                                Button("登录网易云音乐", action: openLogin)
+                                Button("登录酷狗概念版", action: openLogin)
                             }
                         }
                         .multilineTextAlignment(.center)
@@ -194,9 +193,8 @@ struct SongCommentsColumn: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.busyCommentIDs.contains(comment.id))
+                    .disabled(true)
                     .accessibilityLabel(comment.liked ? "取消点赞" : "点赞评论")
-                    .disabled(account.provider != .netease)
                 }
                 Text(comment.content)
                     .font(Theme.Typography.body)
@@ -212,26 +210,6 @@ struct SongCommentsColumn: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                 }
-                Button("回复") {
-                    if requiresLogin() { return }
-                    model.replyingTo = comment
-                    isComposing = true
-                }
-                .disabled(account.provider != .netease)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.5))
-                .buttonStyle(.plain)
-            }
-        }
-        .contextMenu {
-            Button("回复") {
-                if requiresLogin() { return }
-                model.replyingTo = comment
-                isComposing = true
-            }
-            .disabled(account.provider != .netease)
-            if account.authenticatedAccountID == comment.user.userId {
-                Button("删除评论", role: .destructive) { deleting = comment }
             }
         }
     }

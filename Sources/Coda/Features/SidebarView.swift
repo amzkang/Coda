@@ -45,7 +45,7 @@ struct SidebarView: View {
             }
             if account.hasAuthCookie {
                 SidebarSection {
-                    if account.provider == .netease || account.likedSongsPlaylist != nil {
+                    if account.likedSongsPlaylist != nil {
                         row(.likedSongs, title: "我喜欢的音乐", icon: "heart.fill")
                     }
                     if account.provider.supports(.downloads) {
@@ -629,7 +629,6 @@ struct AccountDetailsView: View {
                 .id(profile.userId)
                 .accessibilityIdentifier("accountProfileScroll")
             } else {
-                #if os(iOS)
                 ProfileDetailPage(usesArtworkBackdrop: true) {
                     PlaylistDetailHero(artworkURL: nil, title: String(localized: "账户"),
                                            subtitle: String(localized: "登录\(account.provider.name)"), avatarURL: nil,
@@ -637,21 +636,8 @@ struct AccountDetailsView: View {
                                            circularArtwork: true, showsAvatar: false) {
                         profileActions
                     }
-                    if account.provider.supports(.accountSync) {
-                        SyncedLoginButtons().padding(.horizontal, layout.contentInset)
-                    }
                     PlayerClearanceSpacer()
                 }
-                #else
-                VStack(spacing: Theme.Spacing.section) {
-                    Label("登录后查看账户信息", systemImage: "person.crop.circle")
-                        .foregroundStyle(.secondary)
-                    Button("登录\(account.provider.name)", action: openLogin)
-                        .buttonStyle(.borderedProminent)
-                    if account.provider.supports(.accountSync) { SyncedLoginButtons() }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                #endif
             }
         }
         #if os(macOS)
@@ -810,23 +796,12 @@ struct AccountDetailsView: View {
 
     @ViewBuilder
     private var rankingPeriodPicker: some View {
-        if account.provider == .qq {
-            Picker("排行时间", selection: $qqRankPeriod) {
-                Text("日").tag(1)
-                Text("周").tag(2)
-                Text("月").tag(3)
-                Text("年").tag(4)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
-        } else {
-            Picker("排行时间", selection: $week) {
-                Text("最近一周").tag(true)
-                Text("全部时间").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
+        Picker("排行时间", selection: $week) {
+            Text("最近一周").tag(true)
+            Text("全部时间").tag(false)
         }
+        .pickerStyle(.segmented)
+        .frame(width: 180)
     }
 
     /// Fades between periods and between the spinner and the loaded ranking.
@@ -984,14 +959,13 @@ struct AccountDetailsView: View {
             recordsRefresh.finish(ticket, success: success)
         }
         do {
-            let fetched = try await (account.provider == .qq ? PlatformMusicAPI.shared.qqListeningRank(period: period)
-                : NeteaseAPI.playRecords(uid: uid, week: requestedWeek))
-            guard recordsRefresh.accepts(ticket), MusicProviderContext.shared.authenticationKey == binding, week == requestedWeek, qqRankPeriod == period else { return }
+            let fetched = try await NeteaseAPI.playRecords(uid: uid, week: requestedWeek)
+            guard recordsRefresh.accepts(ticket), MusicProviderContext.shared.authenticationKey == binding, week == requestedWeek else { return }
             records = fetched
             success = true
             isLoadingRecords = false
         } catch {
-            guard recordsRefresh.accepts(ticket), MusicProviderContext.shared.authenticationKey == binding, week == requestedWeek, qqRankPeriod == period else { return }
+            guard recordsRefresh.accepts(ticket), MusicProviderContext.shared.authenticationKey == binding, week == requestedWeek else { return }
             recordError = "听歌排行加载失败，请重试"
             isLoadingRecords = false
         }

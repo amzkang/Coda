@@ -189,10 +189,10 @@ final class CarPlayContentStore {
     func fetchRadarPlaylists(loggedIn: Bool, force: Bool = false) async {
         guard loggedIn else { radarPlaylists = []; return }
         if !force, Date().timeIntervalSince(radarFetchedAt) < ttl, !radarPlaylists.isEmpty { return }
-        let authentication = NeteaseClient.shared.authenticationFingerprint
+        let authentication = MusicProviderContext.shared.authenticationKey
         do {
             let fresh = try await NeteaseAPI.radarPlaylists()
-            guard !Task.isCancelled, authentication == NeteaseClient.shared.authenticationFingerprint else { return }
+            guard !Task.isCancelled, authentication == MusicProviderContext.shared.authenticationKey else { return }
             radarPlaylists = fresh
             radarFetchedAt = Date()
         } catch {

@@ -54,13 +54,9 @@ struct HomeDiscoverySections: View {
         }
     }
 
-    /// Bodian's module list varies by account; hide the modules it did not send.
     private var visibleSlots: [HomeDiscoverySlot] {
         account.provider.homeDiscoverySlots.filter { slot in
-            guard slot.showsSongRows == songRows else { return false }
-            guard account.provider == .bodian, !model.loadingSlots.contains(slot), !model.failedSlots.contains(slot) else { return true }
-            if !account.isLoggedIn, slot.requiresLogin(on: account.provider) { return true }
-            return model.contents[slot].map { !$0.isEmpty } ?? false
+            slot.showsSongRows == songRows
         }
     }
 

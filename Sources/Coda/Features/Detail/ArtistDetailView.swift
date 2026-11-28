@@ -144,15 +144,11 @@ struct ArtistDetailView: View {
             isFollowed = response.artist.followed || account.likedArtists.contains { $0.id == artistID }
             isLoading = false
 
-            if account.provider == .qq, account.isLoggedIn {
-                let followed = try? await PlatformMusicAPI.shared.qqArtistFollowed(id: artistID)
-                guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-                if let followed { isFollowed = followed }
-            } else if account.isLoggedIn {
+            if account.isLoggedIn {
                 await account.refreshSublists(force: force)
                 guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
                 isFollowed = account.likedArtists.contains {
-                    $0.id == artistID || (account.provider == .kugou && $0.name == response.artist.name)
+                    $0.id == artistID || $0.name == response.artist.name
                 } || response.artist.followed
             }
             isLoadingFollow = false
@@ -188,7 +184,7 @@ struct ArtistDetailView: View {
             title: artist.name,
             subtitle: artist.alias.isEmpty ? String(localized: "歌手") : artist.alias.joined(separator: " / "),
             avatarURL: nil,
-            metadataText: account.provider == .netease ? "\(artist.musicSize) 首歌曲 · \(artist.albumSize) 张专辑" : "\(hotSongs.count) 首热门歌曲",
+            metadataText: "\(hotSongs.count) 首热门歌曲",
             circularArtwork: true, showsAvatar: false
         ) {
             detailActions(artist)
@@ -340,20 +336,11 @@ struct ArtistSectionView: View {
         do {
             switch section {
             case .songs:
-                if MusicProviderContext.shared.current == .qishui {
-                    let page = try await PlatformMusicAPI.shared.qishuiArtistTracks(id: artistID, limit: 50, offset: offset)
-                    try Task.checkCancellation()
-                    artistName = page.name
-                    songs += page.tracks
-                    offset += page.tracks.count
-                    hasMore = page.hasMore && !page.tracks.isEmpty
-                } else {
-                    let result = try await NeteaseAPI.artist(id: artistID)
-                    try Task.checkCancellation()
-                    artistName = result.artist.name
-                    songs = result.hotSongs
-                    hasMore = false
-                }
+                let result = try await NeteaseAPI.artist(id: artistID)
+                try Task.checkCancellation()
+                artistName = result.artist.name
+                songs = result.hotSongs
+                hasMore = false
             case .similar:
                 let result = try await NeteaseAPI.similarArtists(id: artistID)
                 try Task.checkCancellation()

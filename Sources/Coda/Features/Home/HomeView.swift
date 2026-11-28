@@ -15,7 +15,6 @@ enum HomeLayout {
 final class HomeViewModel: ObservableObject {
     /// Shared so the loaded page survives sidebar switches (no skeleton flash).
     static let shared = HomeViewModel()
-    static let qishui = HomeViewModel()
 
     enum State {
         case idle, loading, loaded
@@ -216,15 +215,8 @@ final class HomeViewModel: ObservableObject {
 }
 
 struct HomeView: View {
-    @EnvironmentObject private var account: AccountStore
-
     var body: some View {
-        if account.provider == .qishui {
-            QishuiHomeView()
-                .id(account.offlineScope)
-        } else {
-            StandardHomeView()
-        }
+        StandardHomeView()
     }
 }
 
@@ -312,9 +304,7 @@ private struct StandardHomeView: View {
     /// Changes only when the account or the presence of liked songs changes,
     /// so liking a single song does not replace the current batch.
     private var suggestionReadiness: String {
-        let accountKey = account.provider == .netease
-            ? account.authenticatedAccountID.map { "netease:\($0)" }
-            : account.isLoggedIn ? "\(account.provider.rawValue):\(account.displayUserID)" : nil
+        let accountKey = account.isLoggedIn ? "kugou:\(account.displayUserID)" : nil
         return "\(accountKey ?? "guest"):\(account.likedTrackIDs.isEmpty)"
     }
 
@@ -376,12 +366,11 @@ private struct StandardHomeView: View {
         LazyVStack(alignment: .leading, spacing: HomeLayout.sectionSpacing) {
             if showsDailySongRows {
                 dailySongRows.pageHeaderTopPadding(8)
-            } else if !account.isLoggedIn, account.provider.supports(.dailySongs), model.radarPlaylists.isEmpty {
-                // Daily picks, radar and FM are all personal; show the way in instead of an empty row.
-                HomeLoginPrompt(message: String(localized: "\(account.provider.dailySongsTitle)、私人推荐等内容需登录后查看"))
+            } else if !account.isLoggedIn, account.provider.supports(.dailySongs) {
+                HomeLoginPrompt(message: String(localized: "\(account.provider.dailySongsTitle)、私人推荐与每日 VIP 权益需登录酷狗概念版后查看"))
                     .padding(.horizontal, phoneLayout.contentInset)
                     .pageHeaderTopPadding(8)
-            } else if account.provider == .netease || account.isLoggedIn || !model.radarPlaylists.isEmpty {
+            } else if account.isLoggedIn || !model.radarPlaylists.isEmpty {
                 if model.loadingModules.contains(.features) {
                     featureSkeleton
                 } else {
@@ -440,39 +429,56 @@ private struct StandardHomeView: View {
 
     // MARK: - Daily song rows
 
-    /// QQ, Kugou and Bodian have no radar playlists, so two lone feature cards would leave
-    /// the row mostly empty; show the daily songs themselves instead.
     private var showsDailySongRows: Bool {
-        account.isLoggedIn && [.qq, .kugou, .bodian].contains(account.provider)
-            && account.provider.supports(.dailySongs)
+        account.isLoggedIn && account.provider.supports(.dailySongs)
     }
 
     private var dailySongRows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                SectionHeader(title: LocalizedStringKey(account.provider.dailySongsTitle),
-                              action: { openDestination(.daily) })
-                Spacer(minLength: Theme.Spacing.small)
-                if account.provider == .qq {
-                    Button { player.startFM(qqScene: .guessYouLike) } label: {
-                        Label("猜你喜欢", systemImage: "music.note")
-                            .font(Theme.Typography.secondary.weight(.medium))
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Date.now, format: .dateTime.month().day().weekday(.abbreviated))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                        SectionHeader(title: LocalizedStringKey(account.provider.dailySongsTitle),
+                                      action: { openDestination(.daily) })
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+                    Spacer(minLength: Theme.Spacing.small)
                 }
-                if account.provider.supports(.personalFM) {
-                    Button { player.startFM() } label: {
-                        Label("私人漫游", systemImage: "wave.3.right")
-                            .font(Theme.Typography.secondary.weight(.medium))
+
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            if !dailySongs.value.isEmpty {
+                                player.play(tracks: dailySongs.value, source: .daily, context: .daily)
+                            }
+                        } label: {
+                            Label("播放全部", systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .frame(height: 36)
+                                .background(Theme.accentGradient, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(dailySongs.value.isEmpty)
+
+                        if account.provider.supports(.personalFM) {
+                            Button { player.startFM() } label: {
+                                Label("私人漫游", systemImage: "wave.3.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 36)
+                            }
+                            .buttonStyle(.plain)
+                            .liquidGlassCapsule(interactive: true)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: HomeLayout.headerHeight, alignment: .leading)
             .padding(.bottom, HomeLayout.headerSpacing)
             .padding(.horizontal, phoneLayout.contentInset)
             Rectangle()
@@ -508,7 +514,7 @@ private struct StandardHomeView: View {
         let entryCount = account.isLoggedIn ? 1 + (account.provider.supports(.personalFM) ? 1 : 0) + (account.provider.supports(.intelligenceList) ? 1 : 0) : 0
         let columns = max(entryCount, (entryCount + model.radarPlaylists.count + 1) / 2)
         let firstRowRadarCount = max(0, columns - entryCount)
-        let showsSecondRow = account.provider == .netease || model.radarPlaylists.count > firstRowRadarCount
+        let showsSecondRow = model.radarPlaylists.count > firstRowRadarCount
 
         return HorizontalPagingScrollView(itemCount: model.radarPlaylists.count,
                                           resetKey: model.radarPlaylists.first?.id) { visibleCount in
@@ -517,7 +523,7 @@ private struct StandardHomeView: View {
                     if account.isLoggedIn {
                         NavigationLink(value: Destination.daily) {
                             FeatureCard(
-                                title: account.provider == .qq ? "每日 30 首" : "每日推荐",
+                                title: "每日推荐",
                                 subtitle: "根据你的口味每天更新",
                                 icon: "calendar",
                                 coverURL: model.dailyFirstCover?.resizedImageURL(384),
