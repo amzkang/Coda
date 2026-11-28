@@ -161,6 +161,26 @@ struct KugouAccountTests {
         #expect(release.ipaURL?.absoluteString == "https://musicgo.glancake.de5.net/MusicGo-iOS-1.0.0.ipa")
     }
 
+    @Test("Resolves exact current lyric line immediately without off-by-one lag")
+    func resolvesLockScreenLyricLineAccurately() {
+        let lyrics = ParsedLyrics(lines: [
+            LyricLine(id: 0, time: 10, text: "第一句歌词", translation: "First line"),
+            LyricLine(id: 1, time: 15, text: "第二句歌词", translation: nil),
+            LyricLine(id: 2, time: 20, text: "第三句歌词", translation: nil),
+        ])
+
+        let line0 = LockScreenLyricResolver.resolve(lyrics: lyrics, activeIndex: 0, isPlaying: true, showTranslation: true)
+        #expect(line0?.primary == "第一句歌词")
+        #expect(line0?.secondary == "First line")
+
+        let line1 = LockScreenLyricResolver.resolve(lyrics: lyrics, activeIndex: 1, isPlaying: true, showTranslation: true)
+        #expect(line1?.primary == "第二句歌词")
+        #expect(line1?.secondary == "第三句歌词")
+
+        let paused = LockScreenLyricResolver.resolve(lyrics: lyrics, activeIndex: 1, isPlaying: false, showTranslation: true)
+        #expect(paused == nil)
+    }
+
     @Test("Parses semicolon-separated userid and token string")
     @MainActor
     func parsesCookieKeyValueString() throws {
