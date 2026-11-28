@@ -232,3 +232,98 @@ private struct CompactIPadMiniPlayerAccessory: View {
             .nowPlayingTransitionSource(in: transitionNamespace)
     }
 }
+
+// MARK: - Toast
+
+struct ToastView: View {
+    let toast: Toast
+
+    var body: some View {
+        Text(toast.message)
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .liquidGlassCapsule(interactive: false)
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+    }
+}
+
+struct ToastOverlay: ViewModifier {
+    @ObservedObject private var center = ToastCenter.shared
+    var enabled = true
+    var topPadding: CGFloat = 8
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            ZStack {
+                if enabled, let toast = center.current {
+                    ToastView(toast: toast)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .padding(.top, topPadding)
+                }
+            }
+            .allowsHitTesting(false)
+            .animation(.spring(duration: 0.3), value: center.current)
+        }
+    }
+}
+
+/// Shared root / destination view for iPad sidebar items.
+struct SidebarDestinationView: View {
+    let item: SidebarItem
+    var searchFocusRequested: Binding<Bool> = .constant(false)
+    var onPlaylistDeleted: (() -> Void)? = nil
+    @EnvironmentObject private var account: AccountStore
+    @Environment(\.openLogin) private var openLogin
+
+    @ViewBuilder
+    var body: some View {
+        switch item {
+        case .downloaded:
+            DownloadedMusicView()
+        case .home:
+            HomeView()
+        case .fm:
+            FMView()
+        case .account:
+            AccountDetailsView()
+        case .settings:
+            SettingsView()
+                .navigationTitle("设置")
+        case .search:
+            SearchView(query: "", focusRequested: searchFocusRequested).id(account.sessionRevision)
+        case .likedSongs:
+            if let playlist = account.likedSongsPlaylist {
+                PlaylistDetailView(playlistID: playlist.id, isLikedList: true)
+                    .id(playlist.id)
+            } else {
+                loginPrompt
+            }
+        case .daily:
+            DailySongsView()
+        case .recents:
+            RecentsView()
+        case .collections:
+            CollectionsView()
+        case .cloud:
+            CloudView()
+        case .playlist(let id):
+            PlaylistDetailView(playlistID: id, onDeleted: onPlaylistDeleted)
+                .id(id)
+        }
+    }
+
+    private var loginPrompt: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "heart.circle")
+                .font(.system(size: 48))
+                .foregroundStyle(.tertiary)
+            Text("登录后查看你喜欢的音乐")
+                .font(.headline)
+            Button("登录酷狗概念版") { openLogin() }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
