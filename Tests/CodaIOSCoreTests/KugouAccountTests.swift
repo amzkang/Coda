@@ -136,6 +136,31 @@ struct KugouAccountTests {
         #expect(renderedWithBase.size == LockScreenLyricArtworkRenderer.canvasSize)
     }
 
+    @Test("Parses custom Cloudflare Pages AltStore source JSON")
+    func parsesAltStoreSourceJSON() throws {
+        let json = """
+        {
+          "name": "MusicGo",
+          "apps": [
+            {
+              "bundleIdentifier": "com.amzkang.musicgo",
+              "versions": [
+                {
+                  "version": "1.0.0",
+                  "downloadURL": "https://musicgo.glancake.de5.net/MusicGo-iOS-1.0.0.ipa"
+                }
+              ]
+            }
+          ]
+        }
+        """
+        let url = URL(string: "https://musicgo.glancake.de5.net/altstore.json")!
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let release = try ReleaseChecker.parseAltStoreSource(data: Data(json.utf8), response: response)
+        #expect(release.version == "1.0.0")
+        #expect(release.ipaURL?.absoluteString == "https://musicgo.glancake.de5.net/MusicGo-iOS-1.0.0.ipa")
+    }
+
     @Test("Parses semicolon-separated userid and token string")
     @MainActor
     func parsesCookieKeyValueString() throws {

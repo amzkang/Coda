@@ -33,6 +33,7 @@ jobs:
             VERSION="${GITHUB_REF_NAME#v}"
           fi
           echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
+          echo "UPDATE_HOST=$UPDATE_HOST" >> "$GITHUB_ENV"
           echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
           echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
@@ -48,7 +49,8 @@ jobs:
           - 基于 iOS 26 原生 Liquid Glass（液态玻璃）重新设计
           - 支持酷狗概念版扫码登录（一键保存二维码到相册）与凭证导入
           - 支持自动/手动领取酷狗概念版每日听歌 VIP
-          - 未签名 IPA，可使用 AltStore / SideStore / TrollStore 或自签名工具安装
+          - 支持锁屏封面歌词与锁屏标题栏/蓝牙车载歌词
+          - 支持通过 SideStore 自定义更新源一键更新
           EOF
           fi
 
@@ -76,12 +78,75 @@ jobs:
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/${APP_NAME}-iOS-${VERSION}.ipa" Payload)
           ls -lh dist/
 
-      - name: Generate AltStore source
+      - name: Generate AltStore / SideStore source
         run: |
           bash Scripts/altstore-source.sh "$VERSION" \
             "dist/${APP_NAME}-iOS-${VERSION}.ipa" "$RUNNER_TEMP/notes.md" \
             > dist/altstore.json
           cat dist/altstore.json
+
+      - name: Publish gh-pages branch for Cloudflare Pages
+        run: |
+          SITE_DIR="$RUNNER_TEMP/gh-pages-site"
+          rm -rf "$SITE_DIR"
+          mkdir -p "$SITE_DIR"
+          IPA_NAME="${APP_NAME}-iOS-${VERSION}.ipa"
+
+          cp "dist/altstore.json" "$SITE_DIR/altstore.json"
+          cp "dist/$IPA_NAME" "$SITE_DIR/$IPA_NAME"
+          cp "docs/assets/icon.png" "$SITE_DIR/icon.png"
+
+          cat > "$SITE_DIR/_headers" <<'HEADERS'
+          /altstore.json
+            Content-Type: application/json; charset=utf-8
+            Cache-Control: public, max-age=60
+            Access-Control-Allow-Origin: *
+
+          /*.ipa
+            Content-Type: application/octet-stream
+            Cache-Control: public, max-age=3600
+          HEADERS
+
+          cat > "$SITE_DIR/index.html" <<HTML
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width,initial-scale=1" />
+            <title>${APP_NAME} · SideStore Source</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0a0f18; color: #f5f7fa; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; padding: 24px; }
+              .card { max-width: 420px; width: 100%; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 24px; padding: 28px; text-align: center; backdrop-filter: blur(20px); }
+              img { width: 80px; height: 80px; border-radius: 18px; }
+              h1 { margin: 14px 0 6px; font-size: 24px; }
+              p { color: #9aa7b8; font-size: 14px; line-height: 1.6; }
+              a.btn { display: block; margin-top: 14px; padding: 13px 18px; border-radius: 999px; text-decoration: none; font-weight: 600; font-size: 15px; }
+              .primary { background: linear-gradient(135deg, #26c6ff, #0088cc); color: #fff; }
+              .secondary { background: rgba(255,255,255,0.1); color: #fff; }
+              code { display: block; margin-top: 14px; padding: 10px; border-radius: 12px; background: rgba(0,0,0,0.35); font-size: 12px; word-break: break-all; color: #7cd8ff; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <img src="/icon.png" alt="${APP_NAME}" />
+              <h1>${APP_NAME} ${VERSION}</h1>
+              <p>酷狗概念版 iOS 26+ 液态玻璃客户端 · SideStore 专属更新源</p>
+              <a class="btn primary" href="sidestore://source?url=https%3A%2F%2F${UPDATE_HOST}%2Faltstore.json">一键添加到 SideStore</a>
+              <a class="btn secondary" href="/${IPA_NAME}">直接下载 IPA (${VERSION})</a>
+              <code>https://${UPDATE_HOST}/altstore.json</code>
+            </div>
+          </body>
+          </html>
+          HTML
+
+          cd "$SITE_DIR"
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(pages): publish ${APP_NAME} ${VERSION} SideStore source"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin gh-pages
 
       - name: Create GitHub Release
         env:

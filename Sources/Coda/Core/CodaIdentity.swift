@@ -16,4 +16,9 @@ enum CodaIdentity {
     static var releaseRepository: String {
         Bundle.main.object(forInfoDictionaryKey: "CodaReleaseRepository") as? String ?? "amzkang/Coda"
     }
+    static var updateHost: String {
+        let host = (Bundle.main.object(forInfoDictionaryKey: "CodaUpdateHost") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return host.isEmpty ? "musicgo.glancake.de5.net" : host
+    }
 }

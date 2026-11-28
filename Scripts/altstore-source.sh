@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Generates the AltStore / SideStore source JSON for a release.
+# Uses custom Cloudflare Pages host (CODA_UPDATE_HOST) when configured so
+# altstore.json, icon.png, and the .ipa download all route directly over CF
+# without GitHub 302 redirects.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,8 +31,24 @@ MIN_OS="$(setting IPHONEOS_DEPLOYMENT_TARGET)"
 [ -n "$MIN_OS" ] || { echo "ERROR: no IPHONEOS_DEPLOYMENT_TARGET in $XCCONFIG" >&2; exit 1; }
 
 REPO="${GITHUB_REPOSITORY:-$REPO}"
-RELEASE_BASE="https://github.com/$REPO/releases/download/v$VERSION"
-ICON_URL="https://raw.githubusercontent.com/$REPO/main/docs/assets/icon.png"
+IPA_NAME="$(basename "$IPA")"
+
+if [ -n "${SOURCE_BASE_URL:-}" ]; then
+  BASE="${SOURCE_BASE_URL%/}"
+  SOURCE_URL="$BASE/altstore.json"
+  ICON_URL="$BASE/icon.png"
+  DOWNLOAD_URL="$BASE/$IPA_NAME"
+elif [ -n "${UPDATE_HOST:-}" ]; then
+  BASE="https://${UPDATE_HOST}"
+  SOURCE_URL="$BASE/altstore.json"
+  ICON_URL="$BASE/icon.png"
+  DOWNLOAD_URL="$BASE/$IPA_NAME"
+else
+  SOURCE_URL="https://github.com/$REPO/releases/latest/download/altstore.json"
+  ICON_URL="https://raw.githubusercontent.com/$REPO/main/docs/assets/icon.png"
+  DOWNLOAD_URL="https://github.com/$REPO/releases/download/v$VERSION/$IPA_NAME"
+fi
+
 TINT="#00B4FF"
 SIZE="$(wc -c < "$IPA" | tr -d '[:space:]')"
 DATE="$(date -u +%Y-%m-%d)"
@@ -58,10 +77,10 @@ cat <<JSON
 {
   "name": "$APP_NAME",
   "subtitle": "酷狗概念版 iOS 26 液态玻璃客户端 · Liquid Glass Music Client",
-  "description": "$APP_NAME 是基于开源项目 Coda 二次开发的原生 iOS 26 液态玻璃酷狗概念版音乐客户端，支持扫码登录、凭证导入、云盘、歌词与每日概念版 VIP 自动领取。iOS IPA 未签名，需通过适用的侧载签名工具安装。",
+  "description": "$APP_NAME 是基于开源项目 Coda 二次开发的原生 iOS 26 液态玻璃酷狗概念版音乐客户端，支持扫码登录、凭证导入、云盘、歌词、锁屏歌词与每日概念版 VIP 自动领取。iOS IPA 未签名，需通过 SideStore / AltStore 等侧载签名工具安装。",
   "iconURL": "$ICON_URL",
   "website": "https://github.com/$REPO",
-  "sourceURL": "https://github.com/$REPO/releases/latest/download/altstore.json",
+  "sourceURL": "$SOURCE_URL",
   "tintColor": "$TINT",
   "featuredApps": ["$BUNDLE_ID"],
   "apps": [
@@ -70,7 +89,7 @@ cat <<JSON
       "bundleIdentifier": "$BUNDLE_ID",
       "developerName": "$DEVELOPER_NAME",
       "subtitle": "酷狗概念版 iOS 26 液态玻璃客户端",
-      "localizedDescription": "原生 iOS 26 液态玻璃酷狗概念版客户端，支持扫码登录、凭证导入、无损音质、逐字歌词与离线下载。安装前需对 IPA 签名。",
+      "localizedDescription": "原生 iOS 26 液态玻璃酷狗概念版客户端，支持扫码登录、凭证导入、无损音质、逐字歌词、锁屏歌词与离线下载。安装前需通过 SideStore 等签名工具签名。",
       "iconURL": "$ICON_URL",
       "tintColor": "$TINT",
       "category": "entertainment",
@@ -81,7 +100,7 @@ cat <<JSON
           "marketingVersion": "$VERSION",
           "date": "$DATE",
           "localizedDescription": $NOTES_JSON,
-          "downloadURL": "$RELEASE_BASE/$(basename "$IPA")",
+          "downloadURL": "$DOWNLOAD_URL",
           "size": $SIZE,
           "minOSVersion": "$MIN_OS"
         }
