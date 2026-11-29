@@ -28,6 +28,33 @@ final class KugouMusicAPI {
     private let playbackCredentials: [String: String]?
     private let playlistCredentials: [String: String]?
     private var registeredPlaylistDFID: String?
+    private let dailyVIPClaimCoordinator = DailyVIPClaimCoordinator()
+
+    private final class DailyVIPClaimCoordinator {
+        private let lock = NSLock()
+        private var inFlight: (id: UUID, key: String, task: Task<DailyConceptVIPResult, Never>)?
+
+        func run(key: String, force: Bool, operation: @escaping () async -> DailyConceptVIPResult) async -> DailyConceptVIPResult {
+            let entry: (id: UUID, task: Task<DailyConceptVIPResult, Never>, owned: Bool) = {
+                lock.lock()
+                defer { lock.unlock() }
+                if !force, let current = inFlight, current.key == key {
+                    return (current.id, current.task, false)
+                }
+                let id = UUID()
+                let task = Task { await operation() }
+                inFlight = (id, key, task)
+                return (id, task, true)
+            }()
+            let result = await entry.task.value
+            if entry.owned {
+                lock.lock()
+                if inFlight?.id == entry.id { inFlight = nil }
+                lock.unlock()
+            }
+            return result
+        }
+    }
 
     init(configuration: URLSessionConfiguration? = nil, playbackCredentials: [String: String]? = nil, playlistCredentials: [String: String]? = nil) {
         self.playbackCredentials = playbackCredentials
@@ -161,7 +188,7 @@ final class KugouMusicAPI {
 
     // MARK: - Concept Edition Profile & Daily VIP Claim (ported from MusicGo PC)
 
-    struct DailyConceptVIPResult: Equatable {
+    struct DailyConceptVIPResult: Equatable, Sendable {
         let didClaimNow: Bool
         let message: String
     }
@@ -203,12 +230,49 @@ final class KugouMusicAPI {
     }
 
     /// Reports a listen-song task and claims the daily 1-day Kugou Concept Edition VIP.
+    /// Concurrent callers for the same account and day share a single in-flight claim.
     func claimDailyConceptVIPIfNeeded(mixSongID: String? = nil, force: Bool = false) async -> DailyConceptVIPResult {
         let auth = KugouMusicAuth.shared
         guard auth.isLoggedIn else {
             return .init(didClaimNow: false, message: "请先登录酷狗概念版账号")
         }
         let today = KugouMusicAuth.todayDateString()
+        if !force, auth.hasClaimedDailyVIPToday {
+            return .init(didClaimNow: false, message: "今日已领取概念版 VIP")
+        }
+        let key = "\(auth.userId):\(today)"
+        return await dailyVIPClaimCoordinator.run(key: key, force: force) {
+            await self.performDailyConceptVIPClaim(mixSongID: mixSongID, today: today, force: force)
+        }
+    }
+
+    /// Waits briefly for the first daily Concept VIP claim of the day before
+    /// resolving a song URL so the first VIP track played today does not race
+    /// ahead of the claim and fail as unplayable.
+    @discardableResult
+    func ensureDailyConceptVIPBeforePlayback(mixSongID: String? = nil, maxWait: Duration = .seconds(4)) async -> DailyConceptVIPResult? {
+        let auth = KugouMusicAuth.shared
+        guard auth.isLoggedIn, !auth.hasClaimedDailyVIPToday else { return nil }
+        let claimTask = Task {
+            await self.claimDailyConceptVIPIfNeeded(mixSongID: mixSongID)
+        }
+        return await withTaskGroup(of: DailyConceptVIPResult?.self) { group in
+            group.addTask { await claimTask.value }
+            group.addTask {
+                try? await Task.sleep(for: maxWait)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func performDailyConceptVIPClaim(mixSongID: String?, today: String, force: Bool) async -> DailyConceptVIPResult {
+        let auth = KugouMusicAuth.shared
+        guard auth.isLoggedIn else {
+            return .init(didClaimNow: false, message: "请先登录酷狗概念版账号")
+        }
         if !force, auth.hasClaimedDailyVIPToday {
             return .init(didClaimNow: false, message: "今日已领取概念版 VIP")
         }
@@ -1815,7 +1879,8 @@ final class KugouMusicAPI {
             params["token"] = token
         }
         params["appid"] = playbackAppID
-        params["album_id"] = albumId ?? "0"
+        let trimmedAlbumId = albumId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        params["album_id"] = trimmedAlbumId.isEmpty ? "0" : trimmedAlbumId
         params["area_code"] = "1"
         params["hash"] = fileHash
         params["ssa_flag"] = "is_fromtrack"
@@ -1876,33 +1941,93 @@ final class KugouMusicAPI {
     private func completePlaybackMetadata(for song: ProviderSong) async throws -> ProviderSong? {
         let keyword = ([song.name, song.artists].filter { !$0.isEmpty }).joined(separator: " ")
         guard !keyword.isEmpty else { return nil }
-        let candidates = try await searchSongs(keyword: keyword, limit: 8)
+        // Upstream /v2/search/song returns up to 15 rows on page 1 at no extra request cost.
+        let candidates = try await searchSongs(keyword: keyword, limit: 15)
+        return Self.bestPlaybackMetadataMatch(for: song, in: candidates)
+    }
+
+    /// Selects a verified replacement recording from search candidates when a
+    /// saved playlist entry lacks high-quality hashes or holds an obsolete hash.
+    static func bestPlaybackMetadataMatch(for song: ProviderSong, in candidates: [ProviderSong]) -> ProviderSong? {
         let targetDuration = song.duration
+        func durationOK(_ candidate: ProviderSong) -> Bool {
+            targetDuration <= 0 || candidate.duration <= 0 || abs(candidate.duration - targetDuration) < 12
+        }
+
+        // Tier 1: exact AlbumAudioID / MixSongID match.
+        if let expected = song.kugouAlbumAudioId, !expected.isEmpty,
+           let exact = candidates.first(where: { $0.kugouAlbumAudioId == expected }) {
+            return exact
+        }
+
+        let targetTitle = normalizePlaybackTitle(song.name)
+        // Tier 2: normalized full title + complete artist set match + duration check.
+        if !targetTitle.isEmpty,
+           let normalized = candidates.first(where: { candidate in
+               normalizePlaybackTitle(candidate.name) == targetTitle
+                   && playbackArtistsMatch(song.artists, candidate.artists)
+                   && durationOK(candidate)
+           }) {
+            return normalized
+        }
+
+        // Tier 3: base title (stripping bracketed edition tags) + artist match/overlap,
+        // guarding against substituting covers, DJ mixes, instrumentals, or live cuts.
+        let targetBaseTitle = stripBracketedSuffix(targetTitle)
+        guard !targetBaseTitle.isEmpty else { return nil }
+        let targetVariants = playbackVariantTokens(in: targetTitle)
         return candidates.first { candidate in
-            if let expected = song.kugouAlbumAudioId,
-               let actual = candidate.kugouAlbumAudioId,
-               !expected.isEmpty,
-               expected == actual {
-                return true
-            }
-            let nameOK = candidate.name == song.name
-            let artistOK = Self.playbackArtistsMatch(song.artists, candidate.artists)
-            let durationOK = targetDuration <= 0 || abs(candidate.duration - targetDuration) < 12
-            return nameOK && artistOK && durationOK
+            let candidateTitle = normalizePlaybackTitle(candidate.name)
+            guard stripBracketedSuffix(candidateTitle) == targetBaseTitle else { return false }
+            let candidateVariants = playbackVariantTokens(in: candidateTitle)
+            guard candidateVariants.isSubset(of: targetVariants) else { return false }
+            guard playbackArtistsOverlap(song.artists, candidate.artists) else { return false }
+            return durationOK(candidate)
         }
     }
 
-    // Cloud lists join collaborators with " / ", search uses "、".
+    static func normalizePlaybackTitle(_ value: String) -> String {
+        let halfwidth = value.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? value
+        return halfwidth
+            .lowercased()
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripBracketedSuffix(_ normalizedTitle: String) -> String {
+        normalizedTitle
+            .replacingOccurrences(of: #"\s*[\(\[\{【「『（].*?[\)\]\}】」』）]\s*"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func playbackVariantTokens(in normalizedTitle: String) -> Set<String> {
+        let markers = ["dj", "remix", "cover", "live", "伴奏", "翻唱", "纯音乐", "铃声", "合唱", "钢琴版", "吉他版", "降调", "加快"]
+        return Set(markers.filter { normalizedTitle.contains($0) })
+    }
+
+    private static func normalizedArtistSet(_ value: String) -> Set<String> {
+        let halfwidth = value.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? value
+        let cleaned = halfwidth
+            .replacingOccurrences(of: #"(?i)\b(?:feat\.?|ft\.?)\b"#, with: "/", options: .regularExpression)
+        return Set(cleaned.components(separatedBy: CharacterSet(charactersIn: "/、;；,，&＆"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty })
+    }
+
+    // Cloud lists join collaborators with " / ", search uses "、" or "," or "&".
     // Compare complete artist names so refreshing an old recording ID still
     // verifies the performers instead of rejecting the same collaboration.
     static func playbackArtistsMatch(_ expected: String, _ actual: String) -> Bool {
-        func names(_ value: String) -> Set<String> {
-            Set(value.components(separatedBy: CharacterSet(charactersIn: "/、;；"))
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty })
-        }
-        let expectedNames = names(expected)
-        return expectedNames.isEmpty || expectedNames == names(actual)
+        let expectedNames = normalizedArtistSet(expected)
+        return expectedNames.isEmpty || expectedNames == normalizedArtistSet(actual)
+    }
+
+    private static func playbackArtistsOverlap(_ expected: String, _ actual: String) -> Bool {
+        let expectedNames = normalizedArtistSet(expected)
+        guard !expectedNames.isEmpty else { return true }
+        let actualNames = normalizedArtistSet(actual)
+        return !expectedNames.isDisjoint(with: actualNames)
     }
 
     private func songURLOnce(hash: String, albumAudioId: String?, albumId: String?, vipType: Int) async throws -> (url: String?, status: Int, code: Int, quality: ProviderAudioQuality?) {
@@ -2878,6 +3003,7 @@ final class KugouMusicAPI {
         )
         let albumInfo = raw["albuminfo"] as? [String: Any] ?? [:]
         normalized["album_name"] = firstText(raw["album_name"], raw["AlbumName"], raw["albumname"], albumInfo["name"], raw["album"])
+        normalized["album_id"] = raw["album_id"] ?? raw["AlbumID"] ?? raw["albumid"] ?? albumInfo["id"]
         return mapCompleteTrack(normalized)
     }
 

@@ -191,4 +191,106 @@ struct KugouAccountTests {
         #expect(accounts[0].credentials["token"] == "tok_9988")
         #expect(accounts[0].credentials["dfid"] == "mydfid")
     }
+
+    @Test("Cloud playlist mapping preserves albuminfo.id and playbackParameters defaults empty album_id to 0")
+    func cloudPlaylistAlbumIDAndFallback() throws {
+        let raw: [String: Any] = [
+            "hash": "AABBCCDD11223344",
+            "name": "周杰伦 - 晴天",
+            "mixsongid": 987654,
+            "timelen": 269000,
+            "albuminfo": ["id": 556677, "name": "叶惠美"],
+            "singerinfo": [["name": "周杰伦"]],
+        ]
+        let mapped = try #require(KugouMusicAPI.mapCloudPlaylistTrack(raw))
+        #expect(mapped.kugouAlbumId == "556677")
+        #expect(mapped.album == "叶惠美")
+
+        let paramsEmpty = KugouMusicAPI.playbackParameters(
+            hash: "AABBCCDD11223344",
+            albumAudioId: "",
+            albumId: "",
+            quality: .exhigh,
+            credentials: ["userid": "123", "token": "tok"],
+            timestamp: 1_767_225_600
+        )
+        #expect(paramsEmpty["album_id"] == "0")
+        #expect(paramsEmpty["album_audio_id"] == "0")
+
+        let paramsProvided = KugouMusicAPI.playbackParameters(
+            hash: "AABBCCDD11223344",
+            albumAudioId: "987654",
+            albumId: "556677",
+            quality: .exhigh,
+            credentials: ["userid": "123", "token": "tok"],
+            timestamp: 1_767_225_600
+        )
+        #expect(paramsProvided["album_id"] == "556677")
+    }
+
+    @Test("Playback metadata rematch normalizes titles/artists and rejects unwanted variants")
+    func playbackMetadataRematching() {
+        let target = ProviderSong(
+            id: 1,
+            name: "珊瑚海（电影版）",
+            artists: "周杰伦 / 梁心颐",
+            album: "十一月的萧邦",
+            coverURL: nil,
+            duration: 256,
+            kugouHash: "OLDHASH",
+            kugouAlbumAudioId: "111"
+        )
+        let djVariant = ProviderSong(
+            id: 2,
+            name: "珊瑚海 (DJ版)",
+            artists: "周杰伦、梁心颐",
+            album: "",
+            coverURL: nil,
+            duration: 256,
+            kugouHash: "DJHASH",
+            kugouAlbumAudioId: "222"
+        )
+        let validMatch = ProviderSong(
+            id: 3,
+            name: "珊瑚海 (电影版)",
+            artists: "周杰伦, 梁心颐",
+            album: "十一月的萧邦",
+            coverURL: nil,
+            duration: 255,
+            kugouHash: "NEWHASH",
+            kugouAlbumAudioId: "333"
+        )
+        let matched = KugouMusicAPI.bestPlaybackMetadataMatch(for: target, in: [djVariant, validMatch])
+        #expect(matched?.kugouHash == "NEWHASH")
+
+        let plainTarget = ProviderSong(
+            id: 4,
+            name: "晴天",
+            artists: "周杰伦",
+            album: "叶惠美",
+            coverURL: nil,
+            duration: 269,
+            kugouHash: "OLD2"
+        )
+        let liveCut = ProviderSong(
+            id: 5,
+            name: "晴天 (Live)",
+            artists: "周杰伦",
+            album: "",
+            coverURL: nil,
+            duration: 269,
+            kugouHash: "LIVEHASH"
+        )
+        let movieTag = ProviderSong(
+            id: 6,
+            name: "晴天 (主题曲)",
+            artists: "周杰伦",
+            album: "叶惠美",
+            coverURL: nil,
+            duration: 270,
+            kugouHash: "STUDIOTAG"
+        )
+        let tier3 = KugouMusicAPI.bestPlaybackMetadataMatch(for: plainTarget, in: [liveCut, movieTag])
+        #expect(tier3?.kugouHash == "STUDIOTAG")
+    }
 }

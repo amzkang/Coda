@@ -144,6 +144,10 @@ open class AudioPlayer {
     private let audioEngine: AVAudioEngine
     /// An `AVAudioUnit` object that represents the audio player
     private(set) var player = AVAudioUnit()
+    /// Synchronizes asynchronous `AVAudioUnit.instantiate` completion with `startPlayer`.
+    private let playerUnitLock = UnfairLock()
+    private var isPlayerUnitReady = false
+    private var pendingStartAfterUnitReady: Bool?
     /// An `AVAudioUnitTimePitch` that controls the playback rate of the audio engine
     private let rateNode = AVAudioUnitTimePitch()
 
@@ -224,7 +228,9 @@ open class AudioPlayer {
     }
 
     /// The output unit, or nil while it failed to instantiate.
-    private var outputUnit: AUAudioUnit? { player.auAudioUnit as AUAudioUnit? }
+    private var outputUnit: AUAudioUnit? {
+        playerUnitLock.withLock { isPlayerUnitReady ? (player.auAudioUnit as AUAudioUnit?) : nil }
+    }
 
     // MARK: Public
 
@@ -563,9 +569,26 @@ open class AudioPlayer {
             guard let self = self else { return }
             switch result {
             case let .success(unit):
-                self.player = unit
+                // Attach the render callback before publishing the unit so
+                // `startPlayer` never starts hardware without an output provider.
                 self.playerRenderProcessor.attachCallback(on: unit, audioFormat: self.outputAudioFormat)
+                let deferredReset: Bool? = self.playerUnitLock.withLock {
+                    self.player = unit
+                    self.isPlayerUnitReady = true
+                    let pending = self.pendingStartAfterUnitReady
+                    self.pendingStartAfterUnitReady = nil
+                    return pending
+                }
+                if let resetBuffers = deferredReset {
+                    self.sourceQueue.async { [weak self] in
+                        self?.startPlayer(resetBuffers: resetBuffers)
+                    }
+                }
             case let .failure(error):
+                self.playerUnitLock.withLock {
+                    self.isPlayerUnitReady = true
+                    self.pendingStartAfterUnitReady = nil
+                }
                 assertionFailure("couldn't create player unit: \(error)")
                 self.raiseUnexpected(error: .audioSystemError(.playerNotFound))
             }
@@ -655,6 +678,7 @@ open class AudioPlayer {
 
     /// Pauses the audio engine and stops the player's hardware
     private func pauseEngine() {
+        playerUnitLock.withLock { pendingStartAfterUnitReady = nil }
         guard isEngineRunning else { return }
         audioEngine.reset()
         audioEngine.pause()
@@ -666,6 +690,7 @@ open class AudioPlayer {
     ///
     /// - parameter reason: A value of `AudioPlayerStopReason` indicating the reason the engine stopped.
     private func stopEngine(reason: AudioPlayerStopReason) {
+        playerUnitLock.withLock { pendingStartAfterUnitReady = nil }
         audioEngine.stop()
         outputUnit?.stopHardware()
         rendererContext.resetBuffers()
@@ -678,10 +703,18 @@ open class AudioPlayer {
     ///
     /// - parameter resetBuffers: A `Bool` value indicating if the buffers should be reset, prior starting the player.
     private func startPlayer(resetBuffers: Bool) {
-        // `stop()` may have landed while this pass was queued on `sourceQueue`;
+        // `stop()` or `pause()` may have landed while this pass was queued on `sourceQueue`;
         // restarting the hardware then would keep a released player rendering.
-        guard playerContext.internalState != .stopped else { return }
-        guard let unit = outputUnit else {
+        guard playerContext.internalState != .stopped, playerContext.internalState != .paused else { return }
+        let resolved: (ready: Bool, unit: AUAudioUnit?) = playerUnitLock.withLock {
+            guard isPlayerUnitReady else {
+                pendingStartAfterUnitReady = (pendingStartAfterUnitReady ?? false) || resetBuffers
+                return (false, nil)
+            }
+            return (true, player.auAudioUnit as AUAudioUnit?)
+        }
+        guard resolved.ready else { return }
+        guard let unit = resolved.unit else {
             raiseUnexpected(error: .audioSystemError(.playerNotFound))
             return
         }
@@ -689,6 +722,9 @@ open class AudioPlayer {
             rendererContext.resetBuffers()
         }
         do {
+            #if os(iOS)
+            try AVAudioSession.sharedInstance().setActive(true)
+            #endif
             try startEngineIfNeeded()
             try unit.allocateRenderResources()
             try unit.startHardware()

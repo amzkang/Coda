@@ -1126,28 +1126,40 @@ final class PlayerService: ObservableObject {
         }
 
         var data: SongURLData?
-        do {
-            if let highestSource {
-                data = highestSource
-            } else {
-                data = try await NeteaseAPI.preferredSongURL(id: track.id,
-                    quality: SettingsManager.shared.preferredPlaybackQuality,
-                    alwaysHighest: SettingsManager.shared.alwaysHighestAudioQuality)
-            }
-        } catch {
-            guard generation == resolveGeneration else { return }
-            if ConnectivityFailure.matches(error) {
-                if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
-                    await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
-                    return
+        var lastResolveError: Error?
+        for attempt in 0..<2 {
+            do {
+                if attempt == 0, let highestSource {
+                    data = highestSource
+                } else {
+                    data = try await NeteaseAPI.preferredSongURL(id: track.id,
+                        quality: SettingsManager.shared.preferredPlaybackQuality,
+                        alwaysHighest: SettingsManager.shared.alwaysHighestAudioQuality)
                 }
+                lastResolveError = nil
+            } catch {
                 guard generation == resolveGeneration else { return }
-                if usesOfflineQueue {
-                    if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
+                lastResolveError = error
+                if ConnectivityFailure.matches(error) {
+                    if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
+                        await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+                        return
+                    }
                     guard generation == resolveGeneration else { return }
-                    unavailableOffline(track, generation: generation)
-                    return
+                    if usesOfflineQueue {
+                        if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
+                        guard generation == resolveGeneration else { return }
+                        unavailableOffline(track, generation: generation)
+                        return
+                    }
                 }
+            }
+            guard generation == resolveGeneration else { return }
+            if let urlString = data?.url, track.playbackURL(urlString) != nil { break }
+            if attempt == 0 {
+                zzTrace("resolveRetry id=\(track.id) name=\(track.name) auto=\(currentWasAdvanced) hash=\(track.platformSong?.kugouHash ?? "nil") err=\(String(describing: lastResolveError))")
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, generation == resolveGeneration else { return }
             }
         }
         guard generation == resolveGeneration else { return }
@@ -1170,7 +1182,9 @@ final class PlayerService: ObservableObject {
             ) {
                 return
             }
-            handleUnplayable(track, reason: nil)
+            let detail = lastResolveError.map { "resolveError:\($0.localizedDescription)" }
+                ?? "urlNil(code:\(data?.code ?? -1),hash:\(track.platformSong?.kugouHash ?? "nil"))"
+            handleUnplayable(track, reason: nil, diagnostic: detail)
             return
         }
 
@@ -1224,8 +1238,9 @@ final class PlayerService: ObservableObject {
         return true
     }
 
-    private func handleUnplayable(_ track: Track, reason explicitReason: String? = nil) {
+    private func handleUnplayable(_ track: Track, reason explicitReason: String? = nil, diagnostic: String? = nil) {
         consecutiveFailures += 1
+        zzTrace("unplayable id=\(track.id) name=\(track.name) auto=\(currentWasAdvanced) failures=\(consecutiveFailures) detail=\(diagnostic ?? "none")")
         let reason = explicitReason ?? track.playability(privilege: nil,
                                        isLoggedIn: AccountStore.shared.isLoggedIn,
                                        vipType: AccountStore.shared.vipType).reason
@@ -1461,6 +1476,7 @@ final class PlayerService: ObservableObject {
         let connectivity = error.map(ConnectivityFailure.matches) ?? false
 
         guard itemRetryGeneration != generation else {
+            zzTrace("itemFailureExhausted id=\(track.id) name=\(track.name) error=\(String(describing: error))")
             if connectivity {
                 handleConnectivityItemFailure(track: track, generation: generation)
                 return
@@ -1468,7 +1484,7 @@ final class PlayerService: ObservableObject {
             Task {
                 guard await resolveAndLoadUnblocked(track, generation: generation) else {
                     guard generation == resolveGeneration else { return }
-                    handleUnplayable(track)
+                    handleUnplayable(track, diagnostic: "itemFailureExhausted:\(String(describing: error))")
                     return
                 }
             }

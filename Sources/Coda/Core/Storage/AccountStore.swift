@@ -82,19 +82,20 @@ final class AccountStore: ObservableObject {
         applyProfile(cached, binding: currentAuthenticationFingerprint)
         try? MusicAccountManager.shared.rememberCurrent()
 
+        // Start daily Concept Edition 1-day VIP auto-claim immediately so playback
+        // initiated right after launch shares this in-flight claim instead of racing.
+        Task.detached(priority: .userInitiated) {
+            let claimed = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(mixSongID: nil)
+            if claimed.didClaimNow {
+                await MusicAccountManager.shared.refreshMemberships()
+            }
+        }
+
         // Refresh profile (nickname / avatar) from Kugou usercenter, especially useful after token import.
         if await KugouMusicAPI.shared.refreshUserProfile(), generation == bootstrapGeneration, hasAuthCookie {
             if let refreshed = platformProfile(), refreshed != cached {
                 applyProfile(refreshed, binding: currentAuthenticationFingerprint)
                 try? MusicAccountManager.shared.rememberCurrent()
-            }
-        }
-
-        // Best-effort daily Concept Edition 1-day VIP auto-claim.
-        Task.detached(priority: .utility) {
-            let claimed = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(mixSongID: nil)
-            if claimed.didClaimNow {
-                await MusicAccountManager.shared.refreshMemberships()
             }
         }
 

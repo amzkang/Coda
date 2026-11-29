@@ -404,9 +404,14 @@ final class PlatformMusicAPI {
             if item.kugouCloud != nil {
                 url = try await KugouMusicAPI.shared.userCloudURL(song: item)
             } else {
-                // Daily Concept VIP auto-claim (best-effort, non-blocking after first attempt today)
-                Task.detached(priority: .utility) {
-                    _ = await KugouMusicAPI.shared.claimDailyConceptVIPIfNeeded(mixSongID: item.kugouMixSongID ?? item.kugouAlbumAudioId)
+                // Ensure the first daily Concept VIP claim settles before resolving
+                // a track URL; already-claimed days return immediately without I/O.
+                if let claim = await KugouMusicAPI.shared.ensureDailyConceptVIPBeforePlayback(
+                    mixSongID: item.kugouMixSongID ?? item.kugouAlbumAudioId
+                ), claim.didClaimNow {
+                    Task.detached(priority: .utility) {
+                        await MusicAccountManager.shared.refreshMemberships()
+                    }
                 }
                 let resolved = try await KugouMusicAPI.shared.songURLResult(song: item, quality: quality)
                 url = resolved?.url
