@@ -1090,7 +1090,7 @@ final class PlayerService: ObservableObject {
                     for: track.id,
                     requestedQuality: quality,
                     requiresServedQuality: false
-                ) {
+                ), KugouMusicAPI.isPlayableAudioURL(cached.fileURL) {
                     guard generation == resolveGeneration else { return }
                     let lease = await AudioCache.shared.retain(cached)
                     guard generation == resolveGeneration else {
@@ -1280,7 +1280,8 @@ final class PlayerService: ObservableObject {
         resumeAt: TimeInterval = 0
     ) async -> Bool {
         do {
-            guard let cached = try await AudioCache.shared.fallbackEntry(for: track.id) else { return false }
+            guard let cached = try await AudioCache.shared.fallbackEntry(for: track.id),
+                  KugouMusicAPI.isPlayableAudioURL(cached.fileURL) else { return false }
             guard generation == resolveGeneration else { return true }
             let lease = await AudioCache.shared.retain(cached)
             guard generation == resolveGeneration else {

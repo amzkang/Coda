@@ -293,4 +293,41 @@ struct KugouAccountTests {
         let tier3 = KugouMusicAPI.bestPlaybackMetadataMatch(for: plainTarget, in: [liveCut, movieTag])
         #expect(tier3?.kugouHash == "STUDIOTAG")
     }
+
+    @Test("Cloud playlist mapping ignores ogg_320_hash, prefers mixsongid over audio_id, and playbackURL rejects OGG")
+    func rejectsOggHashesAndUrls() throws {
+        let raw: [String: Any] = [
+            "hash": "3F98A771F8F33556966A9990F66D95C4",
+            "name": "卓文萱 - 读心术",
+            "audio_id": 111111,
+            "mixsongid": 32092492,
+            "timelen": 260000,
+            "albuminfo": ["id": 965920, "name": "习惯"],
+            "singerinfo": [["name": "卓文萱"]],
+            "trans_param": [
+                "ogg_128_hash": "DCCCFDA831285ACC35487FA3EA77F992",
+                "ogg_320_hash": "E619FAFA2881D40E9F88E4A0756E4F9C",
+            ],
+        ]
+        let mapped = try #require(KugouMusicAPI.mapCloudPlaylistTrack(raw))
+        #expect(mapped.kugouHash == "3F98A771F8F33556966A9990F66D95C4")
+        #expect(mapped.kugouQualityHashes?["exhigh"] == nil)
+        #expect(mapped.kugouAlbumAudioId == "32092492")
+
+        let oggResponse: [String: Any] = [
+            "status": 1,
+            "extName": "ogg",
+            "url": ["https://fs.open.kugou.com/abc123/test.ogg"],
+        ]
+        #expect(KugouMusicAPI.playbackURL(in: oggResponse).isEmpty)
+
+        let mixedResponse: [String: Any] = [
+            "status": 1,
+            "url": [
+                "https://fs.open.kugou.com/abc123/test.ogg",
+                "https://fs.open.kugou.com/abc123/test.mp3",
+            ],
+        ]
+        #expect(KugouMusicAPI.playbackURL(in: mixedResponse) == "https://fs.open.kugou.com/abc123/test.mp3")
+    }
 }

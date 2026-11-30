@@ -1657,27 +1657,77 @@ final class KugouMusicAPI {
 
     func songURLResult(song: ProviderSong, quality: ProviderAudioQuality? = nil) async throws -> SongURLResult? {
         let requestedQuality = quality ?? ProviderAudioQuality.current
-        var primary = song.kugouHash
-        var qualityHashes = song.kugouQualityHashes
-        var albumAudioId = song.kugouAlbumAudioId
-        var albumId = song.kugouAlbumId
-        if (Self.qualityHashCandidates(primary: primary, qualityHashes: qualityHashes, quality: requestedQuality).isEmpty ||
-            (requestedQuality != .standard && (Self.hasAliasedQualityHashes(qualityHashes) ||
-                (qualityHashes?[requestedQuality.rawValue]?.isEmpty != false)))),
-           let completed = try? await completePlaybackMetadata(for: song) {
-            primary = completed.kugouHash ?? primary
-            qualityHashes = completed.kugouQualityHashes ?? qualityHashes
-            albumAudioId = completed.kugouAlbumAudioId ?? albumAudioId
-            albumId = completed.kugouAlbumId ?? albumId
+        let originalHashes = Self.qualityHashCandidates(
+            primary: song.kugouHash,
+            qualityHashes: song.kugouQualityHashes,
+            quality: requestedQuality
+        )
+        let needsEnrichment = originalHashes.isEmpty
+            || (requestedQuality != .standard
+                && (Self.hasAliasedQualityHashes(song.kugouQualityHashes)
+                    || (song.kugouQualityHashes?[requestedQuality.rawValue]?.isEmpty != false)))
+
+        var cachedSearchMatches: [ProviderSong]?
+        func searchMatches() async -> [ProviderSong] {
+            if let cachedSearchMatches { return cachedSearchMatches }
+            let fetched = (try? await completePlaybackMetadataCandidates(for: song)) ?? []
+            cachedSearchMatches = fetched
+            return fetched
         }
-        let hashes = Self.qualityHashCandidates(primary: primary, qualityHashes: qualityHashes, quality: requestedQuality)
-        guard !hashes.isEmpty else { return nil }
-        if let result = try await resolveSongURLWithQualityFallback(hashes: hashes, albumAudioId: albumAudioId, albumId: albumId, quality: requestedQuality) { return result }
-        // Saved playlists can retain obsolete hashes. Only retry a verified recording.
-        guard let completed = try? await completePlaybackMetadata(for: song) else { return nil }
-        let refreshed = Self.qualityHashCandidates(primary: completed.kugouHash, qualityHashes: completed.kugouQualityHashes, quality: requestedQuality)
-        guard refreshed != hashes || completed.kugouAlbumAudioId != albumAudioId else { return nil }
-        return try await resolveSongURLWithQualityFallback(hashes: refreshed, albumAudioId: completed.kugouAlbumAudioId, albumId: completed.kugouAlbumId, quality: requestedQuality)
+
+        var tried = Set<String>()
+        func attempt(hashes: [String], albumAudioId: String?, albumId: String?) async throws -> SongURLResult? {
+            guard !hashes.isEmpty else { return nil }
+            let key = "\(hashes.joined(separator: ","))|\(albumAudioId ?? "")"
+            guard tried.insert(key).inserted else { return nil }
+            return try await resolveSongURLWithQualityFallback(
+                hashes: hashes,
+                albumAudioId: albumAudioId,
+                albumId: albumId,
+                quality: requestedQuality
+            )
+        }
+
+        if needsEnrichment, let enriched = await searchMatches().first {
+            let enrichedHashes = Self.qualityHashCandidates(
+                primary: enriched.kugouHash ?? song.kugouHash,
+                qualityHashes: enriched.kugouQualityHashes ?? song.kugouQualityHashes,
+                quality: requestedQuality
+            )
+            if let result = try await attempt(
+                hashes: enrichedHashes,
+                albumAudioId: enriched.kugouAlbumAudioId ?? song.kugouAlbumAudioId,
+                albumId: enriched.kugouAlbumId ?? song.kugouAlbumId
+            ) {
+                return result
+            }
+        }
+
+        if let result = try await attempt(
+            hashes: originalHashes,
+            albumAudioId: song.kugouAlbumAudioId,
+            albumId: song.kugouAlbumId
+        ) {
+            return result
+        }
+
+        // Saved playlists can retain obsolete or unsupported hashes. Try verified
+        // search candidates (including alternative playable editions) in priority order.
+        for candidate in await searchMatches().prefix(3) {
+            let refreshed = Self.qualityHashCandidates(
+                primary: candidate.kugouHash,
+                qualityHashes: candidate.kugouQualityHashes,
+                quality: requestedQuality
+            )
+            if let result = try await attempt(
+                hashes: refreshed,
+                albumAudioId: candidate.kugouAlbumAudioId,
+                albumId: candidate.kugouAlbumId
+            ) {
+                return result
+            }
+        }
+        return nil
     }
 
     func songURL(hash: String, albumAudioId: String?, albumId: String?) async throws -> String? {
@@ -1738,13 +1788,36 @@ final class KugouMusicAPI {
         return best
     }
 
+    /// Extensions CoreAudio's iOS AudioFileStream cannot decode (including Ogg Vorbis
+    /// and KuGou's DRM-wrapped containers). Rejecting them forces resolution to skip
+    /// unsupported hashes (e.g. legacy `ogg_320_hash` entries saved in playlist snapshots)
+    /// and fall back to playable MP3/FLAC streams.
+    private static let unsupportedPlaybackExtensions: Set<String> = [
+        "ogg", "oga", "opus", "wma", "ape", "kgm", "kgma", "vpr", "mgg", "mflac", "ncm", "qmc0", "qmc3", "qmcflac"
+    ]
+
+    static func isPlayableAudioURL(_ url: URL, reportedExtension: String? = nil) -> Bool {
+        let reported = (reportedExtension ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !reported.isEmpty, unsupportedPlaybackExtensions.contains(reported) {
+            return false
+        }
+        let pathExt = url.pathExtension.lowercased()
+        if !pathExt.isEmpty, unsupportedPlaybackExtensions.contains(pathExt) {
+            return false
+        }
+        return true
+    }
+
     static func playbackURL(in response: [String: Any]) -> String {
         let file = response["data"] as? [String: Any] ?? response
-        for key in ["play_url", "url", "src", "play_backup_url", "backup_url"] {
+        let reportedExt = string(file["extName"] ?? file["extname"] ?? file["format"] ?? file["audio_format"] ?? file["type"])
+        for key in ["play_url", "url", "src", "play_backup_url", "backup_url", "backupUrl"] {
             let values = (file[key] as? [String]) ?? [string(file[key])]
             for value in values {
                 guard let url = URL(string: value),
-                      ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { continue }
+                      ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                      url.host != nil,
+                      isPlayableAudioURL(url, reportedExtension: reportedExt) else { continue }
                 return value
             }
         }
@@ -1939,51 +2012,74 @@ final class KugouMusicAPI {
     }
 
     private func completePlaybackMetadata(for song: ProviderSong) async throws -> ProviderSong? {
+        try await completePlaybackMetadataCandidates(for: song).first
+    }
+
+    private func completePlaybackMetadataCandidates(for song: ProviderSong) async throws -> [ProviderSong] {
         let keyword = ([song.name, song.artists].filter { !$0.isEmpty }).joined(separator: " ")
-        guard !keyword.isEmpty else { return nil }
+        guard !keyword.isEmpty else { return [] }
         // Upstream /v2/search/song returns up to 15 rows on page 1 at no extra request cost.
         let candidates = try await searchSongs(keyword: keyword, limit: 15)
-        return Self.bestPlaybackMetadataMatch(for: song, in: candidates)
+        return Self.matchedPlaybackMetadataCandidates(for: song, in: candidates)
     }
 
     /// Selects a verified replacement recording from search candidates when a
     /// saved playlist entry lacks high-quality hashes or holds an obsolete hash.
     static func bestPlaybackMetadataMatch(for song: ProviderSong, in candidates: [ProviderSong]) -> ProviderSong? {
+        matchedPlaybackMetadataCandidates(for: song, in: candidates).first
+    }
+
+    /// Returns verified replacement recordings ordered by match confidence (exact
+    /// AlbumAudioID -> normalized title & artist set -> base title & artist overlap),
+    /// deduplicated by recording hash/ID so URL resolution can fall back if the top
+    /// recording is restricted or unplayable.
+    static func matchedPlaybackMetadataCandidates(for song: ProviderSong, in candidates: [ProviderSong]) -> [ProviderSong] {
         let targetDuration = song.duration
         func durationOK(_ candidate: ProviderSong) -> Bool {
             targetDuration <= 0 || candidate.duration <= 0 || abs(candidate.duration - targetDuration) < 12
         }
 
+        var ordered: [ProviderSong] = []
+        var seen = Set<String>()
+        func append(_ candidate: ProviderSong) {
+            let key = "\(candidate.kugouHash?.lowercased() ?? "")|\(candidate.kugouAlbumAudioId ?? "")"
+            guard seen.insert(key).inserted else { return }
+            ordered.append(candidate)
+        }
+
         // Tier 1: exact AlbumAudioID / MixSongID match.
-        if let expected = song.kugouAlbumAudioId, !expected.isEmpty,
-           let exact = candidates.first(where: { $0.kugouAlbumAudioId == expected }) {
-            return exact
+        if let expected = song.kugouAlbumAudioId, !expected.isEmpty {
+            for candidate in candidates where candidate.kugouAlbumAudioId == expected {
+                append(candidate)
+            }
         }
 
         let targetTitle = normalizePlaybackTitle(song.name)
         // Tier 2: normalized full title + complete artist set match + duration check.
-        if !targetTitle.isEmpty,
-           let normalized = candidates.first(where: { candidate in
-               normalizePlaybackTitle(candidate.name) == targetTitle
-                   && playbackArtistsMatch(song.artists, candidate.artists)
-                   && durationOK(candidate)
-           }) {
-            return normalized
+        if !targetTitle.isEmpty {
+            for candidate in candidates where normalizePlaybackTitle(candidate.name) == targetTitle
+                && playbackArtistsMatch(song.artists, candidate.artists)
+                && durationOK(candidate) {
+                append(candidate)
+            }
         }
 
         // Tier 3: base title (stripping bracketed edition tags) + artist match/overlap,
         // guarding against substituting covers, DJ mixes, instrumentals, or live cuts.
         let targetBaseTitle = stripBracketedSuffix(targetTitle)
-        guard !targetBaseTitle.isEmpty else { return nil }
-        let targetVariants = playbackVariantTokens(in: targetTitle)
-        return candidates.first { candidate in
-            let candidateTitle = normalizePlaybackTitle(candidate.name)
-            guard stripBracketedSuffix(candidateTitle) == targetBaseTitle else { return false }
-            let candidateVariants = playbackVariantTokens(in: candidateTitle)
-            guard candidateVariants.isSubset(of: targetVariants) else { return false }
-            guard playbackArtistsOverlap(song.artists, candidate.artists) else { return false }
-            return durationOK(candidate)
+        if !targetBaseTitle.isEmpty {
+            let targetVariants = playbackVariantTokens(in: targetTitle)
+            for candidate in candidates {
+                let candidateTitle = normalizePlaybackTitle(candidate.name)
+                guard stripBracketedSuffix(candidateTitle) == targetBaseTitle else { continue }
+                let candidateVariants = playbackVariantTokens(in: candidateTitle)
+                guard candidateVariants.isSubset(of: targetVariants) else { continue }
+                guard playbackArtistsOverlap(song.artists, candidate.artists) else { continue }
+                guard durationOK(candidate) else { continue }
+                append(candidate)
+            }
         }
+        return ordered
     }
 
     static func normalizePlaybackTitle(_ value: String) -> String {
@@ -3022,7 +3118,7 @@ final class KugouMusicAPI {
         normalized["singername"] = raw["SingerName"] ?? raw["singername"] ?? normalized["singername"]
         normalized["album_name"] = raw["AlbumName"] ?? raw["album_name"]
         normalized["hash"] = raw["FileHash"] ?? raw["Hash"] ?? raw["hash"]
-        normalized["album_audio_id"] = raw["AlbumAudioID"] ?? raw["MixSongID"] ?? raw["album_audio_id"] ?? raw["albumAudioId"]
+        normalized["album_audio_id"] = raw["AlbumAudioID"] ?? raw["MixSongID"] ?? raw["album_audio_id"] ?? raw["albumAudioId"] ?? raw["mixsongid"] ?? raw["mix_song_id"]
         normalized["mixsongid"] = raw["MixSongID"] ?? raw["mixsongid"] ?? raw["mix_song_id"]
         normalized["audio_id"] = raw["audio_id"] ?? raw["Audioid"] ?? raw["audioid"] ?? raw["encrypt_id"]
         normalized["album_id"] = raw["AlbumID"] ?? raw["album_id"]
@@ -3174,9 +3270,13 @@ final class KugouMusicAPI {
     }
 
     private static func qualityHashes(raw: [String: Any], trans: [String: Any]) -> [String: String] {
+        // Never fall back to `trans["ogg_128_hash"]` / `trans["ogg_320_hash"]`:
+        // iOS CoreAudio AudioFileStream cannot decode Ogg Vorbis streams, and cloud
+        // playlists omit `320hash`/`HQFileHash` so falling back to `ogg_320_hash`
+        // causes playlist tracks to resolve unplayable `.ogg` URLs at default exhigh.
         let values: [(String, String)] = [
-            ("standard", string(raw["128hash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"] ?? trans["ogg_128_hash"])),
-            ("exhigh", string(raw["320hash"] ?? raw["HQFileHash"] ?? raw["HQHash"] ?? trans["ogg_320_hash"])),
+            ("standard", string(raw["128hash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"])),
+            ("exhigh", string(raw["320hash"] ?? raw["HQFileHash"] ?? raw["HQHash"])),
             ("lossless", string(raw["sqhash"] ?? raw["SQFileHash"] ?? raw["flac_hash"] ?? raw["SQHash"] ?? trans["sqhash"])),
             ("hires", string(raw["hrhash"] ?? raw["high_hash"] ?? raw["ResFileHash"] ?? raw["HiResHash"] ?? trans["high_hash"])),
         ]
