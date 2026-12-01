@@ -15,15 +15,19 @@ concurrency:
 
 jobs:
   build-ios:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Show Xcode and SDK versions
+      - name: Select Xcode 26 and show SDK versions
         run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Selecting Xcode: $XCODE_APP"
+          test -n "$XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
           xcodebuild -showsdks
 
