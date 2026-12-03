@@ -174,6 +174,8 @@ final class AudioPlayerRenderProcessor: NSObject {
 
         if totalFramesCopied < inNumberFrames {
             let delta = inNumberFrames - totalFramesCopied
+            bufferList.mBuffers.mNumberChannels = outputAudioFormat.mChannelsPerFrame
+            bufferList.mBuffers.mDataByteSize = frameSizeInBytes * inNumberFrames
             if let mData = bufferList.mBuffers.mData {
                 memset(mData + Int(totalFramesCopied * frameSizeInBytes), 0, Int(delta * frameSizeInBytes))
             }

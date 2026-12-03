@@ -255,6 +255,7 @@ final class NowPlayingManager {
             MPMediaItemPropertyAlbumTitle: track.album.name,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
@@ -293,9 +294,13 @@ final class NowPlayingManager {
         if let lastElapsed = lastPublishedElapsed,
            let lastRate = lastPublishedRate,
            let lastDate = lastPublishedDate,
-           lastRate == rate, rate > 0 {
-            let projected = lastElapsed + max(0, now.timeIntervalSince(lastDate)) * lastRate
-            if abs(elapsed - projected) < 1.0 {
+           lastRate == rate {
+            if rate > 0 {
+                let projected = lastElapsed + max(0, now.timeIntervalSince(lastDate)) * lastRate
+                if abs(elapsed - projected) < 1.0 {
+                    return
+                }
+            } else if abs(elapsed - lastElapsed) < 0.05, now.timeIntervalSince(lastDate) < 0.5 {
                 return
             }
         }

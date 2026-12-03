@@ -140,12 +140,12 @@ struct MainWindow: View {
 
     private var compactTabInterface: some View {
         TabView(selection: $compactSelectedTab) {
-            Tab("推荐", systemImage: "sparkles", value: .home) {
+            Tab("推荐", systemImage: "house.fill", value: .home) {
                 NavigationStack(path: pathBinding) {
                     HomeView().appDestinations()
                 }
             }
-            Tab("我的", systemImage: "music.note.house.fill", value: .library) {
+            Tab("我的", systemImage: "person.fill", value: .library) {
                 NavigationStack(path: pathBinding) {
                     LibraryView(showLogin: $showLogin).appDestinations()
                 }

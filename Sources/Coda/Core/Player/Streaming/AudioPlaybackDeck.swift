@@ -116,13 +116,17 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
 
     func play(atRate rate: Float) { self.rate = rate }
 
-    func pause() {
+    func pause(keepHardwareAlive: Bool = true) {
         wantsPlayback = false
         // A muted seek keeps decoding until it can settle at the requested sample.
         if !isSeeking {
-            player?.pause()
+            player?.pause(keepHardwareAlive: keepHardwareAlive)
             if hasCurrentItem { transition(to: .paused) }
         }
+    }
+
+    func releasePausedHardware() {
+        player?.releasePausedHardware()
     }
 
     func seek(to seconds: TimeInterval) {
@@ -182,7 +186,7 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
             guard initialSeek == nil, !player.isSeeking, player.state == .playing else { return }
             let completedSeek = isSeeking
             isSeeking = false
-            if !wantsPlayback { player.pause() }
+            if !wantsPlayback { player.pause(keepHardwareAlive: true) }
             player.volume = outputVolume
             transition(to: wantsPlayback ? .playing : .paused)
             loadContinuation?.resume(returning: true)

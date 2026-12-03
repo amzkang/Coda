@@ -156,10 +156,10 @@ public struct IOSMainWindow: View {
 
     private var liquidGlassTabInterface: some View {
         TabView(selection: $selectedTab) {
-            Tab("推荐", systemImage: "sparkles", value: .home) {
+            Tab("推荐", systemImage: "house.fill", value: .home) {
                 tabStack(.home) { HomeView() }
             }
-            Tab("我的", systemImage: "music.note.house.fill", value: .library) {
+            Tab("我的", systemImage: "person.fill", value: .library) {
                 tabStack(.library) { LibraryView(showLogin: $showLogin) }
             }
             Tab(value: .search, role: .search) {

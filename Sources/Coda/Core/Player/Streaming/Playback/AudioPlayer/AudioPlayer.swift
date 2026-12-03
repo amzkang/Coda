@@ -139,6 +139,10 @@ open class AudioPlayer {
 
     /// Keeps track of the player's state before being paused.
     private var stateBeforePaused: InternalState = .initial
+    /// Deferred hardware teardown scheduled while paused so iOS keeps the
+    /// paused Now Playing state visible in the Dynamic Island for a grace period.
+    private var pausedHardwareReleaseWorkItem: DispatchWorkItem?
+    private static let pausedHardwareKeepAliveSeconds: TimeInterval = 180
 
     /// The underlying `AVAudioEngine` object
     private let audioEngine: AVAudioEngine
@@ -211,6 +215,8 @@ open class AudioPlayer {
     }
 
     deinit {
+        pausedHardwareReleaseWorkItem?.cancel()
+        pausedHardwareReleaseWorkItem = nil
         // A quick track change can release this player right after a pass on
         // `sourceQueue` restarted its output. Stop every render path before
         // freeing the buffers the render callback reads.
@@ -427,18 +433,42 @@ open class AudioPlayer {
         }
     }
 
-    /// Pauses the audio playback
-    public func pause() {
+    /// Pauses the audio playback.
+    /// - Parameter keepHardwareAlive: When `true` on iOS, keeps the audio unit
+    ///   rendering silence for a bounded grace period instead of immediately
+    ///   tearing down hardware, so iOS preserves the paused state in the
+    ///   Dynamic Island.
+    public func pause(keepHardwareAlive: Bool = false) {
         if playerContext.internalState != .paused, playerContext.internalState.contains(.running) {
             stateBeforePaused = playerContext.internalState
             playerContext.setInternalState(to: .paused)
             serializationQueue.sync {
+                #if os(iOS)
+                if keepHardwareAlive, isEngineRunning, outputUnit?.isRunning == true {
+                    schedulePausedHardwareReleaseLocked()
+                } else {
+                    pauseEngine()
+                }
+                #else
                 pauseEngine()
+                #endif
             }
             playerContext.audioPlayingEntry?.suspend()
             sourceQueue.async { [weak self] in
                 self?.processSource()
             }
+        } else if !keepHardwareAlive {
+            releasePausedHardware()
+        }
+    }
+
+    /// Immediately stops hardware held alive during a soft pause (for example
+    /// when another app or a phone call interrupts our audio session).
+    public func releasePausedHardware() {
+        serializationQueue.sync {
+            cancelPausedHardwareReleaseLocked()
+            guard playerContext.internalState == .paused else { return }
+            pauseEngine()
         }
     }
 
@@ -446,16 +476,20 @@ open class AudioPlayer {
     public func resume() {
         guard playerContext.internalState == .paused else { return }
         serializationQueue.sync {
-            do {
-                #if os(iOS)
-                // A suspended app may have lost its session while paused.
-                try AVAudioSession.sharedInstance().setActive(true)
-                #endif
-                try startEngine()
-            } catch {
-                // Keep .paused so another resume can retry when hardware is available.
-                StreamingLogger.debug("resuming audio engine failed: %@", category: .generic, args: error.localizedDescription)
-                return
+            cancelPausedHardwareReleaseLocked()
+            let hardwareAlreadyActive = isEngineRunning && (outputUnit?.isRunning == true)
+            if !hardwareAlreadyActive {
+                do {
+                    #if os(iOS)
+                    // A suspended app may have lost its session while paused.
+                    try AVAudioSession.sharedInstance().setActive(true)
+                    #endif
+                    try startEngine()
+                } catch {
+                    // Keep .paused so another resume can retry when hardware is available.
+                    StreamingLogger.debug("resuming audio engine failed: %@", category: .generic, args: error.localizedDescription)
+                    return
+                }
             }
             playerContext.setInternalState(to: stateBeforePaused)
             if let playingEntry = playerContext.audioReadingEntry {
@@ -464,7 +498,9 @@ open class AudioPlayer {
                 }
                 playingEntry.resume()
             }
-            startPlayer(resetBuffers: false)
+            if !hardwareAlreadyActive {
+                startPlayer(resetBuffers: false)
+            }
         }
         sourceQueue.async { [weak self] in self?.processSource() }
     }
@@ -676,8 +712,26 @@ open class AudioPlayer {
         StreamingLogger.debug("engine started 🛵", category: .generic)
     }
 
+    private func schedulePausedHardwareReleaseLocked() {
+        cancelPausedHardwareReleaseLocked()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pausedHardwareReleaseWorkItem = nil
+            guard self.playerContext.internalState == .paused else { return }
+            self.pauseEngine()
+        }
+        pausedHardwareReleaseWorkItem = workItem
+        serializationQueue.asyncAfter(deadline: .now() + Self.pausedHardwareKeepAliveSeconds, execute: workItem)
+    }
+
+    private func cancelPausedHardwareReleaseLocked() {
+        pausedHardwareReleaseWorkItem?.cancel()
+        pausedHardwareReleaseWorkItem = nil
+    }
+
     /// Pauses the audio engine and stops the player's hardware
     private func pauseEngine() {
+        cancelPausedHardwareReleaseLocked()
         playerUnitLock.withLock { pendingStartAfterUnitReady = nil }
         guard isEngineRunning else { return }
         audioEngine.reset()
@@ -690,6 +744,7 @@ open class AudioPlayer {
     ///
     /// - parameter reason: A value of `AudioPlayerStopReason` indicating the reason the engine stopped.
     private func stopEngine(reason: AudioPlayerStopReason) {
+        cancelPausedHardwareReleaseLocked()
         playerUnitLock.withLock { pendingStartAfterUnitReady = nil }
         audioEngine.stop()
         outputUnit?.stopHardware()

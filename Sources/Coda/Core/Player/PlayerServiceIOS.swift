@@ -279,7 +279,7 @@ final class PlayerService: ObservableObject {
 
     private init() {
         sleepTimer.onDeadlineReached = { [weak self] in
-            self?.pause()
+            self?.pause(keepHardwareAlive: false)
         }
         // The iPad uses the system volume control; avoid a second persisted
         // gain underneath it. Other layouts retain their in-app volume control.
@@ -376,12 +376,16 @@ final class PlayerService: ObservableObject {
         case .began:
             wasPlayingBeforeInterruption = isPlaying
             if isPlaying {
-                // Freeze decoding too, so resume can restart the hardware after
-                // the system releases our audio session.
-                engine.pause()
+                // Freeze decoding and release hardware immediately so the
+                // interrupting app / call takes the audio session cleanly.
+                engine.pause(keepHardwareAlive: false)
                 isPlaying = false
                 NowPlayingManager.shared.updateElapsed(progress, rate: 0)
                 persistState()
+            } else {
+                // If we were holding silent hardware alive for Dynamic Island
+                // paused presence, yield it immediately on interruption.
+                engine.releasePausedHardware()
             }
         case .ended:
             let optionsValue = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
@@ -469,7 +473,7 @@ final class PlayerService: ObservableObject {
         NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
     }
 
-    func pause() {
+    func pause(keepHardwareAlive: Bool = true) {
         fmLoadID = nil
         if let resolution = trackResolution, resolution.generation == resolveGeneration {
             resolveGeneration += 1
@@ -478,7 +482,7 @@ final class PlayerService: ObservableObject {
             clearEngine()
             releaseCurrentPlaybackResources()
         }
-        engine.pause()
+        engine.pause(keepHardwareAlive: keepHardwareAlive)
         isPlaying = false
         AudioSpectrum.shared.reset()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
@@ -1949,7 +1953,7 @@ final class PlayerService: ObservableObject {
     func checkpointPlayback() { samplePlaybackReporting(); persistState() }
 
     func finishPlaybackReporting() async {
-        pause()
+        pause(keepHardwareAlive: false)
         kugouReporter.finish(position: engine.currentPlaybackTime ?? progress, completed: false)
         await kugouReporter.waitForPendingSubmissions(timeout: 3)
     }
@@ -1959,7 +1963,7 @@ final class PlayerService: ObservableObject {
         trackResolution?.task.cancel()
         trackResolution = nil
         scrobbled = true
-        pause()
+        pause(keepHardwareAlive: false)
         clearEngine()
         releaseCurrentPlaybackResources()
     }
