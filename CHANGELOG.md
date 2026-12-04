@@ -3,6 +3,12 @@
 每个版本必须在此记录变更；发布流程会提取对应版本的段落，作为 GitHub Release
 正文并渲染进 Sparkle appcast 的更新说明。段落格式：`## <版本号> - <日期>`，条目必须写成单行。
 
+## 1.0.6 - 2026-12-04
+
+### 修复
+
+- 修复播放时灵动岛封面反复触发切歌翻页动画的问题：为 `MPNowPlayingInfoCenter` 补齐 `MPMediaItemPropertyPersistentID` 与 `MPNowPlayingInfoPropertyExternalContentIdentifier`，并将锁屏封面歌词限制为仅在设备锁屏且应用不在前台时才替换专辑封面（同时默认关闭锁屏封面歌词、保留锁屏/蓝牙副标题歌词）；修复同曲目刷新元数据时歌词封面被重置回原图以及无变更时的冗余推送。
+
 ## 1.0.5 - 2026-12-03
 
 ### 改进

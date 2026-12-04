@@ -53,6 +53,8 @@ final class NowPlayingManager {
     private var currentTrack: Track?
     private var baseArtworkImage: UIImage?
     private var baseArtworkMediaItem: MPMediaItemArtwork?
+    private var baseArtworkRevision: UInt = 0
+    private var renderedCoverArtworkMediaItem: MPMediaItemArtwork?
     private var lastRenderedCoverKey: String?
 
     // Explicit mirrored state updated from Combine publishers' incoming values
@@ -60,15 +62,20 @@ final class NowPlayingManager {
     private var mirroredActiveIndex: Int?
     private var mirroredLyrics: ParsedLyrics?
     private var mirroredIsPlaying = false
-    private var mirroredShowCoverLyrics = true
+    private var mirroredShowCoverLyrics = false
     private var mirroredShowSubtitleLyrics = true
     private var mirroredShowTranslation = true
+    private var isDeviceLocked = false
+    private var isAppActive = true
 
     // Throttle redundant `updateElapsed` XPC pushes during steady playback so
     // SpringBoard / mediaremoted never rate-limits lock-screen artwork & lyric swaps.
     private var lastPublishedElapsed: TimeInterval?
     private var lastPublishedRate: Double?
     private var lastPublishedDate: Date?
+    private var lastPublishedTitle: String?
+    private var lastPublishedArtist: String?
+    private var lastPublishedArtworkToken: String?
 
     private init() {}
 
@@ -166,6 +173,47 @@ final class NowPlayingManager {
         mirroredShowCoverLyrics = settings.showLockScreenCoverLyrics
         mirroredShowSubtitleLyrics = settings.showLockScreenSubtitleLyrics
         mirroredShowTranslation = settings.showLyricsTranslation
+        isDeviceLocked = !UIApplication.shared.isProtectedDataAvailable
+        isAppActive = UIApplication.shared.applicationState == .active
+
+        // Only replace MPMediaItemPropertyArtwork for lock-screen cover lyrics while the
+        // device is actually locked. Mutating artwork while unlocked causes the Dynamic Island
+        // compact artwork view to repeatedly play its 3D track-change flip animation on every line.
+        NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.isDeviceLocked = true
+                self.refreshLockScreenLyrics()
+            }
+            .store(in: &playbackStateCancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.isDeviceLocked = false
+                self.refreshLockScreenLyrics()
+            }
+            .store(in: &playbackStateCancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.isAppActive = true
+                self.refreshLockScreenLyrics()
+            }
+            .store(in: &playbackStateCancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.isAppActive = false
+                self.refreshLockScreenLyrics()
+            }
+            .store(in: &playbackStateCancellables)
 
         // Use incoming values directly from each `@Published` publisher (`willSet`).
         player.lyricsCursor.$activeIndex
@@ -182,6 +230,7 @@ final class NowPlayingManager {
             .sink { [weak self] nextLyrics in
                 guard let self else { return }
                 self.mirroredLyrics = nextLyrics
+                self.renderedCoverArtworkMediaItem = nil
                 self.lastRenderedCoverKey = nil
                 self.refreshLockScreenLyrics()
             }
@@ -201,6 +250,7 @@ final class NowPlayingManager {
             .sink { [weak self] enabled in
                 guard let self else { return }
                 self.mirroredShowCoverLyrics = enabled
+                self.renderedCoverArtworkMediaItem = nil
                 self.lastRenderedCoverKey = nil
                 self.refreshLockScreenLyrics()
             }
@@ -220,6 +270,7 @@ final class NowPlayingManager {
             .sink { [weak self] enabled in
                 guard let self else { return }
                 self.mirroredShowTranslation = enabled
+                self.renderedCoverArtworkMediaItem = nil
                 self.lastRenderedCoverKey = nil
                 self.refreshLockScreenLyrics()
             }
@@ -242,14 +293,21 @@ final class NowPlayingManager {
         if trackChanged {
             baseArtworkImage = nil
             baseArtworkMediaItem = nil
+            baseArtworkRevision = 0
+            renderedCoverArtworkMediaItem = nil
             lastRenderedCoverKey = nil
             mirroredActiveIndex = nil
             mirroredLyrics = nil
+            lastPublishedTitle = nil
+            lastPublishedArtist = nil
+            lastPublishedArtworkToken = nil
         }
 
         let elapsed = player?.livePlaybackTime ?? 0.0
         let rate = mirroredIsPlaying ? 1.0 : 0.0
         info = [
+            MPMediaItemPropertyPersistentID: NSNumber(value: UInt64(bitPattern: Int64(track.id))),
+            MPNowPlayingInfoPropertyExternalContentIdentifier: String(track.id),
             MPMediaItemPropertyTitle: track.name,
             MPMediaItemPropertyArtist: track.artistNames,
             MPMediaItemPropertyAlbumTitle: track.album.name,
@@ -262,8 +320,8 @@ final class NowPlayingManager {
         if let baseArtworkMediaItem {
             info[MPMediaItemPropertyArtwork] = baseArtworkMediaItem
         }
-        applyLockScreenLyricsToInfo(forceCoverRender: false)
-        publishNowPlayingInfo(elapsed: elapsed, rate: rate)
+        let snapshot = applyLockScreenLyricsToInfo(forceCoverRender: false)
+        publishNowPlayingInfo(elapsed: elapsed, rate: rate, snapshot: snapshot)
         refreshLikeState()
 
         if !trackChanged, baseArtworkImage != nil { return }
@@ -274,8 +332,11 @@ final class NowPlayingManager {
         artworkTask = Task { [weak self] in
             let apply: ImageCache.CachedImageHandler = { [weak self] image in
                 guard let self, !Task.isCancelled, self.currentTrack?.id == expectedTrackID else { return }
+                if self.baseArtworkImage === image, self.baseArtworkMediaItem != nil { return }
                 self.baseArtworkImage = image
+                self.baseArtworkRevision &+= 1
                 self.baseArtworkMediaItem = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                self.renderedCoverArtworkMediaItem = nil
                 self.lastRenderedCoverKey = nil
                 self.refreshLockScreenLyrics()
             }
@@ -315,6 +376,8 @@ final class NowPlayingManager {
         currentTrack = nil
         baseArtworkImage = nil
         baseArtworkMediaItem = nil
+        baseArtworkRevision = 0
+        renderedCoverArtworkMediaItem = nil
         lastRenderedCoverKey = nil
         mirroredActiveIndex = nil
         mirroredLyrics = nil
@@ -322,6 +385,9 @@ final class NowPlayingManager {
         lastPublishedElapsed = nil
         lastPublishedRate = nil
         lastPublishedDate = nil
+        lastPublishedTitle = nil
+        lastPublishedArtist = nil
+        lastPublishedArtworkToken = nil
         info = [:]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
@@ -330,10 +396,30 @@ final class NowPlayingManager {
 
     // MARK: - Lock-Screen Lyrics
 
-    private func publishNowPlayingInfo(elapsed: TimeInterval, rate: Double, at date: Date = Date()) {
+    private struct PublishedDisplaySnapshot: Equatable {
+        let title: String
+        let artist: String
+        let artworkToken: String
+    }
+
+    private var shouldRenderCoverLyrics: Bool {
+        mirroredShowCoverLyrics && isDeviceLocked && !isAppActive
+    }
+
+    private func publishNowPlayingInfo(
+        elapsed: TimeInterval,
+        rate: Double,
+        at date: Date = Date(),
+        snapshot: PublishedDisplaySnapshot? = nil
+    ) {
         lastPublishedElapsed = elapsed
         lastPublishedRate = rate
         lastPublishedDate = date
+        if let snapshot {
+            lastPublishedTitle = snapshot.title
+            lastPublishedArtist = snapshot.artist
+            lastPublishedArtworkToken = snapshot.artworkToken
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
     }
@@ -342,14 +428,22 @@ final class NowPlayingManager {
         guard currentTrack != nil, !info.isEmpty else { return }
         let elapsed = player?.livePlaybackTime ?? (info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? TimeInterval ?? 0)
         let rate = mirroredIsPlaying ? 1.0 : 0.0
+        let snapshot = applyLockScreenLyricsToInfo(forceCoverRender: false)
+        if let snapshot,
+           lastPublishedTitle == snapshot.title,
+           lastPublishedArtist == snapshot.artist,
+           lastPublishedArtworkToken == snapshot.artworkToken,
+           lastPublishedRate == rate {
+            return
+        }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
-        applyLockScreenLyricsToInfo(forceCoverRender: false)
-        publishNowPlayingInfo(elapsed: elapsed, rate: rate)
+        publishNowPlayingInfo(elapsed: elapsed, rate: rate, snapshot: snapshot)
     }
 
-    private func applyLockScreenLyricsToInfo(forceCoverRender: Bool) {
-        guard let track = currentTrack else { return }
+    @discardableResult
+    private func applyLockScreenLyricsToInfo(forceCoverRender: Bool) -> PublishedDisplaySnapshot? {
+        guard let track = currentTrack else { return nil }
         let pair = LockScreenLyricResolver.resolve(
             lyrics: mirroredLyrics,
             activeIndex: mirroredActiveIndex,
@@ -358,34 +452,48 @@ final class NowPlayingManager {
         )
 
         // Mode 2: Lock-screen / Control Center / Bluetooth subtitle lyrics
+        let title = track.name
+        let artist: String
         if mirroredShowSubtitleLyrics, let primary = pair?.primary {
-            info[MPMediaItemPropertyTitle] = track.name
-            info[MPMediaItemPropertyArtist] = primary
+            artist = primary
         } else {
-            info[MPMediaItemPropertyTitle] = track.name
-            info[MPMediaItemPropertyArtist] = track.artistNames
+            artist = track.artistNames
         }
+        info[MPMediaItemPropertyTitle] = title
+        info[MPMediaItemPropertyArtist] = artist
 
-        // Mode 1: Lock-screen cover artwork lyric overlay
-        if mirroredShowCoverLyrics, let pair {
-            let coverKey = "\(track.id)|\(pair.primary)|\(pair.secondary ?? "")|\(baseArtworkImage != nil)"
-            if forceCoverRender || lastRenderedCoverKey != coverKey {
+        // Mode 1: Lock-screen cover artwork lyric overlay (strictly while locked so
+        // the Dynamic Island compact artwork never loops its track-change flip animation).
+        let artworkToken: String
+        if shouldRenderCoverLyrics, let pair {
+            let coverKey = "\(track.id)|\(pair.primary)|\(pair.secondary ?? "")|\(baseArtworkRevision)"
+            if forceCoverRender || lastRenderedCoverKey != coverKey || renderedCoverArtworkMediaItem == nil {
                 let composed = LockScreenLyricArtworkRenderer.render(
                     baseImage: baseArtworkImage,
                     primary: pair.primary,
                     secondary: pair.secondary
                 )
-                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: composed.size) { _ in composed }
+                let artwork = MPMediaItemArtwork(boundsSize: composed.size) { _ in composed }
+                renderedCoverArtworkMediaItem = artwork
                 lastRenderedCoverKey = coverKey
             }
+            if let renderedCoverArtworkMediaItem {
+                info[MPMediaItemPropertyArtwork] = renderedCoverArtworkMediaItem
+            }
+            artworkToken = "cover:\(coverKey)"
         } else {
+            renderedCoverArtworkMediaItem = nil
             lastRenderedCoverKey = nil
             if let baseArtworkMediaItem {
                 info[MPMediaItemPropertyArtwork] = baseArtworkMediaItem
+                artworkToken = "base:\(track.id):\(baseArtworkRevision)"
             } else {
                 info.removeValue(forKey: MPMediaItemPropertyArtwork)
+                artworkToken = "none"
             }
         }
+
+        return PublishedDisplaySnapshot(title: title, artist: artist, artworkToken: artworkToken)
     }
 }
 

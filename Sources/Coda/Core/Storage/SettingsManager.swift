@@ -314,7 +314,7 @@ final class SettingsManager: ObservableObject {
         Keys.legacyUnblock.forEach(defaults.removeObject(forKey:))
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
-        showLockScreenCoverLyrics = defaults.object(forKey: Keys.lockScreenCoverLyrics) as? Bool ?? true
+        showLockScreenCoverLyrics = defaults.object(forKey: Keys.lockScreenCoverLyrics) as? Bool ?? false
         showLockScreenSubtitleLyrics = defaults.object(forKey: Keys.lockScreenSubtitleLyrics) as? Bool ?? true
         #if os(macOS)
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
