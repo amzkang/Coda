@@ -1,0 +1,8 @@
+/altstore.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=60
+  Access-Control-Allow-Origin: *
+
+/*.ipa
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=3600

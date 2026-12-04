@@ -1,0 +1,38 @@
+{
+  "name": "MusicGo",
+  "subtitle": "酷狗概念版 iOS 26 液态玻璃客户端 · Liquid Glass Music Client",
+  "description": "MusicGo 是基于开源项目 Coda 二次开发的原生 iOS 26 液态玻璃酷狗概念版音乐客户端，支持扫码登录、凭证导入、云盘、歌词、锁屏歌词与每日概念版 VIP 自动领取。iOS IPA 未签名，需通过 SideStore / AltStore 等侧载签名工具安装。",
+  "iconURL": "https://musicgo.glancake.de5.net/icon.png",
+  "website": "https://github.com/amzkang/Coda",
+  "sourceURL": "https://musicgo.glancake.de5.net/altstore.json",
+  "tintColor": "#00B4FF",
+  "featuredApps": ["com.amzkang.musicgo"],
+  "apps": [
+    {
+      "name": "MusicGo",
+      "bundleIdentifier": "com.amzkang.musicgo",
+      "developerName": "amzkang",
+      "subtitle": "酷狗概念版 iOS 26 液态玻璃客户端",
+      "localizedDescription": "原生 iOS 26 液态玻璃酷狗概念版客户端，支持扫码登录、凭证导入、无损音质、逐字歌词、锁屏歌词与离线下载。安装前需通过 SideStore 等签名工具签名。",
+      "iconURL": "https://musicgo.glancake.de5.net/icon.png",
+      "tintColor": "#00B4FF",
+      "category": "entertainment",
+      "versions": [
+        {
+          "version": "1.0.6",
+          "buildVersion": "24",
+          "marketingVersion": "1.0.6",
+          "date": "2026-12-04",
+          "localizedDescription": "### 修复\n\n- 修复播放时灵动岛封面反复触发切歌翻页动画的问题：为 `MPNowPlayingInfoCenter` 补齐 `MPMediaItemPropertyPersistentID` 与 `MPNowPlayingInfoPropertyExternalContentIdentifier`，并将锁屏封面歌词限制为仅在设备锁屏且应用不在前台时才替换专辑封面（同时默认关闭锁屏封面歌词、保留锁屏/蓝牙副标题歌词）；修复同曲目刷新元数据时歌词封面被重置回原图以及无变更时的冗余推送。",
+          "downloadURL": "https://musicgo.glancake.de5.net/MusicGo-iOS-1.0.6.ipa",
+          "size": 6096696,
+          "minOSVersion": "26.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ]
+}
