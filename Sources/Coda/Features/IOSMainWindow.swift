@@ -34,6 +34,10 @@ public struct IOSMainWindow: View {
     }
 
     @State private var selectedTab: IOSTab = .home
+    /// Scheme forced by the active page's artwork background, if any.
+    /// The mini-player accessory sits outside the page, so it follows
+    /// this rather than the app appearance (see AppPageColorSchemeKey).
+    @State private var pageColorScheme: ColorScheme?
     @State private var showLogin = false
     @State private var homePath: [Destination] = []
     @State private var searchPath: [Destination] = []
@@ -167,9 +171,10 @@ public struct IOSMainWindow: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .onPreferenceChange(AppPageColorSchemeKey.self) { pageColorScheme = $0 }
         .modifier(MiniPlayerAccessoryModifier(
             transitionNamespace: nowPlayingTransition,
-            colorScheme: resolvedColorScheme
+            colorScheme: pageColorScheme ?? resolvedColorScheme
         ))
     }
 
