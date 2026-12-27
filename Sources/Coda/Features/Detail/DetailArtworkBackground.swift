@@ -117,7 +117,12 @@ struct DetailArtworkBackground: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var assets: DetailArtworkAssets?
     @State private var backgroundID = 0
-    @State private var foregroundScheme: ColorScheme?
+
+    /// Derived from the loaded artwork so the foreground can never lag a
+    /// previous page's scheme while a new cover is still loading.
+    private var foregroundScheme: ColorScheme? {
+        assets.map { $0.isDark ? .dark : .light }
+    }
 
     private var palette: DetailArtworkAssets {
         assets ?? .fallback(dark: systemScheme == .dark)
@@ -155,6 +160,8 @@ struct DetailArtworkBackground: ViewModifier {
             }
             .preference(key: AppPageBackgroundKey.self,
                         value: usesArtworkBackground ? palette.background : nil)
+            .preference(key: AppPageColorSchemeKey.self,
+                        value: usesArtworkBackground ? (foregroundScheme ?? systemScheme) : nil)
             .environment(\.colorScheme, usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme)
             #if os(iOS)
             .toolbarColorScheme(usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme, for: .navigationBar, .tabBar)
@@ -177,11 +184,6 @@ struct DetailArtworkBackground: ViewModifier {
                 withAnimation(animation) {
                     assets = loaded
                     backgroundID += 1
-                }
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    foregroundScheme = loaded.isDark ? .dark : .light
                 }
             }
     }

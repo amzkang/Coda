@@ -8,6 +8,18 @@ struct AppPageBackgroundKey: PreferenceKey {
     }
 }
 
+/// Foreground scheme the active page resolved for its own background.
+/// Chrome outside the page (the tab bar's mini-player accessory) must use
+/// this instead of the app-wide scheme: an artwork page can force a light
+/// background while the app appearance is dark, and inheriting the app
+/// scheme there renders white text on the light Liquid Glass surface.
+struct AppPageColorSchemeKey: PreferenceKey {
+    static var defaultValue: ColorScheme?
+    static func reduce(value: inout ColorScheme?, nextValue: () -> ColorScheme?) {
+        value = nextValue() ?? value
+    }
+}
+
 private struct AppMainTitleBoundsKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>?
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
